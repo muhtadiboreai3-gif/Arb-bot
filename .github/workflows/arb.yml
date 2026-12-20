@@ -5,6 +5,9 @@ on:
     - cron: "*/5 * * * *"
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: arb-alert
   cancel-in-progress: false
@@ -29,6 +32,13 @@ jobs:
         env:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          TRADE_SIZE: "500"
-          MIN_NET_PCT: "1.0"
+          TRADE_SIZE: ${{ vars.TRADE_SIZE }}
+          MIN_NET_PCT: ${{ vars.MIN_NET_PCT }}
+          EXTRA_COST_USDT: ${{ vars.EXTRA_COST_USDT }}
+          MAX_SPREAD_PCT: ${{ vars.MAX_SPREAD_PCT }}
+          BLOCKLIST: ${{ vars.BLOCKLIST }}
+          CHAINS: ${{ vars.CHAINS }}
+          EXCHANGES: ${{ vars.EXCHANGES }}
+          MEME_MODE: ${{ vars.MEME_MODE }}
+          MEME_MIN_NET_PCT: ${{ vars.MEME_MIN_NET_PCT }}
         run: python bot.py
