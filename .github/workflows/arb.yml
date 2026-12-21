@@ -52,5 +52,8 @@ jobs:
           MOVER_MIN_VOLUME_24H: ${{ vars.MOVER_MIN_VOLUME_24H }}
           DIGEST_EVERY_MIN: ${{ vars.DIGEST_EVERY_MIN }}
           LISTING_ALERTS: ${{ vars.LISTING_ALERTS }}
+          DIAG_EVERY_MIN: ${{ vars.DIAG_EVERY_MIN }}
+          MIN_LIQUIDITY_USD: ${{ vars.MIN_LIQUIDITY_USD }}
+          MIN_DEX_VOLUME_24H: ${{ vars.MIN_DEX_VOLUME_24H }}
           LISTING_EXCHANGES: ${{ vars.LISTING_EXCHANGES }}
         run: python bot.py
