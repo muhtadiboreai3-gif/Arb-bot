@@ -44,4 +44,13 @@ jobs:
           MEME_MODE: ${{ vars.MEME_MODE }}
           MEME_MIN_NET_PCT: ${{ vars.MEME_MIN_NET_PCT }}
           REQUIRE_CONFIRMED_NETWORK: ${{ vars.REQUIRE_CONFIRMED_NETWORK }}
+          PUMP_ALERTS: ${{ vars.PUMP_ALERTS }}
+          PUMP_PCT: ${{ vars.PUMP_PCT }}
+          PUMP_WINDOW_MIN: ${{ vars.PUMP_WINDOW_MIN }}
+          PUMP_TOP: ${{ vars.PUMP_TOP }}
+          PUMP_PCT_1H: ${{ vars.PUMP_PCT_1H }}
+          MOVER_MIN_VOLUME_24H: ${{ vars.MOVER_MIN_VOLUME_24H }}
+          DIGEST_EVERY_MIN: ${{ vars.DIGEST_EVERY_MIN }}
+          LISTING_ALERTS: ${{ vars.LISTING_ALERTS }}
+          LISTING_EXCHANGES: ${{ vars.LISTING_EXCHANGES }}
         run: python bot.py
