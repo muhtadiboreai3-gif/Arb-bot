@@ -57,6 +57,26 @@ MAX_ALERTS = int(envf("MAX_ALERTS", 10))
 COOLDOWN_MIN = envf("COOLDOWN_MIN", 60)
 NEG_CACHE_H = envf("NO_DEX_CACHE_HOURS", 6)
 THREADS = int(envf("THREADS", 6))
+
+# price-mover alerts (exchange prices rising fast) + periodic top-gainers digest
+PUMP_ALERTS = env("PUMP_ALERTS", "1") == "1"
+PUMP_PCT = envf("PUMP_PCT", 5)                  # rise % within PUMP_WINDOW_MIN
+PUMP_WINDOW_MIN = envf("PUMP_WINDOW_MIN", 15)
+PUMP_PCT_1H = envf("PUMP_PCT_1H", 10)           # rise % within 60 minutes
+PUMP_COOLDOWN_MIN = envf("PUMP_COOLDOWN_MIN", 30)
+PUMP_TOP = int(envf("PUMP_TOP", 5))                  # only the top N risers per run
+PUMP_SHOW_DEX = env("PUMP_SHOW_DEX", "0") == "1"
+MOVER_MAX_SPREAD = envf("MOVER_MAX_SPREAD_PCT", 0)    # 0 = never skip a coin for a wide bid/ask gap
+MOVER_MIN_VOL = envf("MOVER_MIN_VOLUME_24H", 0)       # 0 = every coin
+DIGEST_EVERY_MIN = envf("DIGEST_EVERY_MIN", 60)       # 0 = off
+DIGEST_TOP = int(envf("DIGEST_TOP", 10))
+HIST_MIN = 65
+
+# new-listing detection: instant DEX lookup when a coin first appears on the exchange
+LISTING_ALERTS = env("LISTING_ALERTS", "1") == "1"
+LISTING_EXCHANGES = [e.strip().lower() for e in env("LISTING_EXCHANGES", "bingx").split(",") if e.strip()]
+MAX_LISTING_ALERTS = int(envf("MAX_LISTING_ALERTS", 5))
+CHG = {}  # exchange -> {SYMBOL: 24h change %}
 BLOCKLIST = {s.strip().upper() for s in env("BLOCKLIST", "CFX,ACT,SCR,ZK").split(",") if s.strip()}
 
 BINGX = "https://open-api.bingx.com"
@@ -151,7 +171,14 @@ def fetch_bingx():
         bid, ask = f(t.get("bidPrice")), f(t.get("askPrice"))
         vol = f(t.get("quoteVolume") or t.get("volume"))
         if bid > 0 and ask > 0:
-            out[sym[:-5].upper()] = (bid, ask, vol, True)
+            base = sym[:-5].upper()
+            out[base] = (bid, ask, vol, True)
+            chg = f(str(t.get("priceChangePercent") or "").replace("%", ""))
+            if not chg:
+                o, last_p = f(t.get("openPrice")), f(t.get("lastPrice"))
+                if o > 0 and last_p > 0:
+                    chg = (last_p / o - 1) * 100
+            CHG.setdefault("bingx", {})[base] = chg
     return out
 
 
@@ -166,6 +193,7 @@ def fetch_lbank():
         latest = f(tk.get("latest"))
         if latest > 0:
             last[sym[:-5].upper()] = (latest, f(tk.get("turnover")))
+            CHG.setdefault("lbank", {})[sym[:-5].upper()] = f(tk.get("change"))
     book = {}
     try:
         b = get(LBANK + "/v2/supplement/ticker/bookTicker.do", symbol="all")
@@ -370,6 +398,133 @@ def allowed_ok(allowed, sym, chain):
     return bool(chains) and chain_name(chain).lower() in [c.lower() for c in chains]
 
 
+def new_listings(books, state, now):
+    """Detect coins that newly appeared on an exchange and look them up on DEXes at once."""
+    known = state.setdefault("known", {})
+    for ex in LISTING_EXCHANGES:
+        bk = books.get(ex)
+        if not bk:
+            continue
+        cur, prev = set(bk), known.get(ex)
+        known[ex] = sorted(cur | set(prev or []))
+        if prev is None or not LISTING_ALERTS:
+            continue  # first run only records the baseline
+        for sym in sorted(cur - set(prev))[:MAX_LISTING_ALERTS]:
+            bid, ask, vol, _ = bk[sym]
+            mid = (bid + ask) / 2
+            dsym, mult = split_multiplier(sym)
+            try:
+                pools = dex_pools(dsym)
+            except Exception as e:
+                print("listing dex error", sym, e, file=sys.stderr)
+                pools = {}
+            exn = EX_NAMES.get(ex, ex)
+            lines = [f"🆕 عملة جديدة في {exn}: {sym}/USDT",
+                     f"السعر: bid {bid} / ask {ask}",
+                     f"حجم 24س حتى الآن: ${vol:,.0f}"]
+            ranked = sorted(pools.items(), key=lambda cp: -cp[1]["liq"])[:3]
+            if ranked:
+                for chain, p in ranked:
+                    dp = p["price"] * mult
+                    lines.append(f"- {chain_name(chain)} ({p['dex']}): {dp:.8g} | الفرق عن {exn} {(dp / mid - 1) * 100:+.1f}%"
+                                 f" | سيولة ${p['liq']:,.0f} | عمر البركة {p['age_h']:.0f} ساعة")
+                    lines.append(f"  العقد: {p['addr']}")
+                    lines.append(f"  {p['url'] or ''}")
+                if any(p["ambiguous"] for _, p in ranked):
+                    lines.append("⚠️ يوجد أكثر من عقد بنفس الرمز على بعض الشبكات؛ تأكد من العقد الصحيح.")
+            else:
+                lines.append("لم أجد لها بركة على شبكات DEX المفعّلة (قد لا تكون ظهرت بعد).")
+            nets = BINGX_NETS.get(sym) if ex == "bingx" else None
+            if nets:
+                lines.append("شبكات " + exn + " لها: " + "، ".join(chain_name(c) for c in nets))
+            lines.append("العملات الجديدة شديدة التقلب وقليلة السيولة؛ تحقق من العقد والشبكة قبل أي قرار.")
+            send("\n".join(lines))
+
+
+def movers(books, cache, state, now):
+    """Alert on fast price rises on the exchanges + periodic top-gainers digest."""
+    if not PUMP_ALERTS and DIGEST_EVERY_MIN <= 0:
+        return
+    old, new = state.get("hist", {}), {}
+    risers, rows, spreads = [], [], {}
+    for ex, bk in books.items():
+        for sym, (bid, ask, vol, _) in bk.items():
+            if vol < MOVER_MIN_VOL:
+                continue
+            mid = (bid + ask) / 2
+            if mid <= 0 or (MOVER_MAX_SPREAD > 0 and bid > 0 and (ask / bid - 1) * 100 > MOVER_MAX_SPREAD):
+                continue
+            key = f"{ex}:{sym}"
+            arr = [p for p in old.get(key, []) if now - p[0] <= HIST_MIN * 60]
+            best = None
+            for win, thr in ((PUMP_WINDOW_MIN, PUMP_PCT), (60, PUMP_PCT_1H)):
+                pts = [p for p in arr if 180 <= now - p[0] <= win * 60]
+                if not pts:
+                    continue
+                base = min(pts, key=lambda p: p[0])
+                rise = (mid / base[1] - 1) * 100
+                if rise >= thr and (best is None or rise > best[0]):
+                    best = (rise, win, base[1])
+            rise60 = None
+            if arr:
+                first = min(arr, key=lambda p: p[0])
+                if now - first[0] >= 1800:
+                    rise60 = (mid / first[1] - 1) * 100
+            if best:
+                risers.append((best[0], best[1], best[2], sym, ex, vol, mid))
+                spreads[(ex, sym)] = (ask / bid - 1) * 100 if bid > 0 else 0.0
+            rows.append((CHG.get(ex, {}).get(sym, 0.0), sym, ex, vol, mid, rise60))
+            arr.append([int(now), mid])
+            new[key] = arr[-15:]
+    state["hist"] = new
+
+    if PUMP_ALERTS:
+        risers.sort(reverse=True)
+        top = []
+        for r in risers:
+            ckey = f"pump:{r[4]}:{r[3]}"
+            if now - state["cool"].get(ckey, 0) < PUMP_COOLDOWN_MIN * 60:
+                continue
+            top.append(r)
+            if len(top) >= PUMP_TOP:
+                break
+        if top:
+            lines = ["🚀 أعلى العملات ارتفاعاً الآن في المنصات"]
+            for i, (rise, win, base_px, sym, ex, vol, mid) in enumerate(top, 1):
+                state["cool"][f"pump:{ex}:{sym}"] = now
+                lines.append(f"{i}) {sym} {rise:+.1f}% خلال {win:g} د ({EX_NAMES.get(ex, ex)})")
+                sp = spreads.get((ex, sym), 0.0)
+                lines.append(f"   السعر {mid:.8g} (قبل {base_px:.8g}) | 24س {CHG.get(ex, {}).get(sym, 0.0):+.1f}% | حجم ${vol:,.0f}"
+                             + (f" | فرق البيع/الشراء {sp:.1f}%" if sp >= 3 else ""))
+                if PUMP_SHOW_DEX:
+                    dsym, mult = split_multiplier(sym)
+                    pools = [(c, p) for c, p in cache.get(dsym, {}).items() if tier(p)]
+                    if pools:
+                        c, p = max(pools, key=lambda cp: cp[1]["liq"])
+                        dp = p["price"] * mult
+                        lines.append(f"   DEX {chain_name(c)}: {dp:.8g} ({(dp / mid - 1) * 100:+.1f}% عن المنصة)")
+            send("\n".join(lines))
+
+    if DIGEST_EVERY_MIN > 0 and now - state.get("last_digest", 0) >= DIGEST_EVERY_MIN * 60 - 120:
+        state["last_digest"] = now
+        best_by_sym = {}
+        for chg, sym, ex, vol, mid, r60 in rows:
+            if sym not in best_by_sym or chg > best_by_sym[sym][0]:
+                best_by_sym[sym] = (chg, sym, ex, vol)
+        top24 = sorted(best_by_sym.values(), reverse=True)[:DIGEST_TOP]
+        msg = [f"📊 أعلى {len(top24)} ارتفاعاً خلال 24 ساعة (حجم لا يقل عن ${MOVER_MIN_VOL:,.0f})"]
+        for i, (chg, sym, ex, vol) in enumerate(top24, 1):
+            msg.append(f"{i}) {sym} {chg:+.1f}% ({EX_NAMES.get(ex, ex)}) حجم ${vol:,.0f}")
+        hourly = sorted([(r60, sym, ex) for _, sym, ex, _, _, r60 in rows if r60 is not None], reverse=True)[:5]
+        if hourly:
+            msg.append("")
+            msg.append("الأعلى حركة آخر ساعة تقريباً:")
+            for r60, sym, ex in hourly:
+                msg.append(f"- {sym} {r60:+.1f}% ({EX_NAMES.get(ex, ex)})")
+        if top24:
+            send("\n".join(msg))
+
+
 def main():
     global BINGX_NETS
     allowed = {k.upper(): v for k, v in load_json(ALLOWED_FILE, {}).items()}
@@ -499,6 +654,9 @@ def main():
         if risky:
             lines.append("افحص العقد في honeypot.is؛ ضريبة البيع قد تلغي الربح.")
         send("\n".join(lines))
+
+    new_listings(books, state, now)
+    movers(books, cache, state, now)
 
     state["cool"] = {k: t for k, t in state["cool"].items() if now - t < 86400}
     state["nodex"] = {k: t for k, t in state["nodex"].items() if now - t < NEG_CACHE_H * 3600}
