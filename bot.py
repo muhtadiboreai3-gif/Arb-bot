@@ -34,26 +34,29 @@ FEES = {"bingx": envf("BINGX_FEE_PCT", 0.1), "lbank": envf("LBANK_FEE_PCT", 0.1)
 DEX_FEE = envf("DEX_FEE_PCT", 0.25)
 SLIPPAGE = envf("SLIPPAGE_PCT", 0.3)
 EXTRA_COST = envf("EXTRA_COST_USDT", 0.5)      # gas etc. (withdraw fee added when known)
-MIN_NET = envf("MIN_NET_PCT", 3)
-MAX_SPREAD = envf("MAX_SPREAD_PCT", 15)
-MIN_LIQ = envf("MIN_LIQUIDITY_USD", 50000)
-MIN_VOL = envf("MIN_DEX_VOLUME_24H", 20000)
-MIN_CEX_VOL = envf("MIN_CEX_VOLUME_24H", 2000)
+MIN_NET = envf("MIN_NET_PCT", 0)                 # 0 = any positive net profit
+MAX_SPREAD = envf("MAX_SPREAD_PCT", 0)             # 0 = no cap
+MIN_LIQ = envf("MIN_LIQUIDITY_USD", 0)
+MIN_VOL = envf("MIN_DEX_VOLUME_24H", 0)
+MIN_CEX_VOL = envf("MIN_CEX_VOLUME_24H", 0)
 
 MEME_MODE = env("MEME_MODE", "1") == "1"
 MEME_MIN_LIQ = envf("MEME_MIN_LIQUIDITY_USD", 15000)
 MEME_MIN_VOL = envf("MEME_MIN_DEX_VOLUME_24H", 10000)
 MEME_MIN_AGE_H = envf("MEME_MIN_AGE_HOURS", 48)
 MEME_MIN_TXNS = envf("MEME_MIN_TXNS_24H", 150)
-MEME_MIN_NET = envf("MEME_MIN_NET_PCT", 6)
+MEME_MIN_NET = envf("MEME_MIN_NET_PCT", 0)
 MEME_SLIPPAGE = envf("MEME_EXTRA_SLIPPAGE_PCT", 2)
-MEME_MAX_SPREAD = envf("MEME_MAX_SPREAD_PCT", 30)
+MEME_MAX_SPREAD = envf("MEME_MAX_SPREAD_PCT", 0)
 
-SKIP_AMBIGUOUS = env("SKIP_AMBIGUOUS", "1") == "1"
+SKIP_AMBIGUOUS = env("SKIP_AMBIGUOUS", "0") == "1"
 REQUIRE_CONFIRMED = env("REQUIRE_CONFIRMED_NETWORK", "0") == "1"
 AMBIG_MIN_LIQ = 5000
-MAX_SYMBOLS = int(envf("MAX_SYMBOLS", 1500))
-MAX_ALERTS = int(envf("MAX_ALERTS", 10))
+MAX_SYMBOLS = int(envf("MAX_SYMBOLS", 6000))
+MAX_ALERTS = int(envf("MAX_ALERTS", 15))
+THIN_LIQ = envf("THIN_LIQUIDITY_USD", 20000)      # only used to label/penalise thin pools
+BIG_GAP_WARN = envf("BIG_GAP_WARN_PCT", 30)        # label only, never skips
+BUDGET_MIN = envf("RUN_BUDGET_MIN", 13)            # stop new DEX lookups after this many minutes
 COOLDOWN_MIN = envf("COOLDOWN_MIN", 60)
 NEG_CACHE_H = envf("NO_DEX_CACHE_HOURS", 6)
 THREADS = int(envf("THREADS", 6))
@@ -71,6 +74,7 @@ MOVER_MIN_VOL = envf("MOVER_MIN_VOLUME_24H", 0)       # 0 = every coin
 DIGEST_EVERY_MIN = envf("DIGEST_EVERY_MIN", 60)       # 0 = off
 DIGEST_TOP = int(envf("DIGEST_TOP", 10))
 HIST_MIN = 65
+DIAG_EVERY_MIN = envf("DIAG_EVERY_MIN", 60)           # scan report cadence, 0 = off
 
 # new-listing detection: instant DEX lookup when a coin first appears on the exchange
 LISTING_ALERTS = env("LISTING_ALERTS", "1") == "1"
@@ -353,7 +357,7 @@ def dex_pools(dsym):
 
 def tier(pool):
     if pool["liq"] >= MIN_LIQ and pool["vol"] >= MIN_VOL:
-        return "normal"
+        return "risky" if pool["liq"] < THIN_LIQ else "normal"
     if (MEME_MODE and pool["liq"] >= MEME_MIN_LIQ and pool["vol"] >= MEME_MIN_VOL
             and pool["age_h"] >= MEME_MIN_AGE_H and pool["txn"] >= MEME_MIN_TXNS):
         return "risky"
@@ -525,6 +529,37 @@ def movers(books, cache, state, now):
             send("\n".join(msg))
 
 
+def diag_report(diag, near, wide, state, now):
+    print("diag:", json.dumps(diag))
+    if DIAG_EVERY_MIN <= 0 or now - state.get("last_diag", 0) < DIAG_EVERY_MIN * 60 - 120:
+        return
+    state["last_diag"] = now
+    low = diag["pools"] - diag["tier_pass"]
+    lines = [
+        "🔎 تقرير الفحص (لماذا لا توجد فرص؟)",
+        f"عملات فُحصت: {diag['symbols']} (بحث DEX جديد: {diag['lookups']})",
+        f"لها بركة على DEX في الشبكات المفعّلة: {diag['with_pool']}",
+        f"برك استُبعدت لضعف السيولة/الحجم: {low}",
+        f"عقود ملتبسة (أكثر من عقد بنفس الرمز): {diag['ambiguous']}",
+        f"قُورنت بسعر المنصة: {diag['evaluated']}",
+        f"فروق فوق الحد ({MAX_SPREAD:g}%) استُبعدت: {diag['too_wide']}",
+        f"تجاوزت حد الربح ({MIN_NET:g}%): {diag['above_thr']} | رُفضت بسبب الشبكة: {diag['no_network']}",
+    ]
+    near.sort(key=lambda r: -r[0])
+    if near:
+        lines.append("")
+        lines.append("أقرب 5 فروق (صافي بعد التكاليف):")
+        for net, sym, ex, chain, gap, liq, risky in near[:5]:
+            lines.append(f"- {sym} ({EX_NAMES.get(ex, ex)}/{chain_name(chain)}): صافي {net:+.1f}% | فرق إجمالي {gap:.1f}% | سيولة ${liq:,.0f}")
+    wide.sort(reverse=True)
+    if wide:
+        lines.append("")
+        lines.append("أكبر فروق استُبعدت لأنها فوق الحد (غالباً أصل مختلف):")
+        for gap, sym, ex, chain, liq in wide[:3]:
+            lines.append(f"- {sym} ({EX_NAMES.get(ex, ex)}/{chain_name(chain)}): فرق {gap:.0f}% | سيولة ${liq:,.0f}")
+    send("\n".join(lines))
+
+
 def main():
     global BINGX_NETS
     allowed = {k.upper(): v for k, v in load_json(ALLOWED_FILE, {}).items()}
@@ -564,7 +599,13 @@ def main():
 
     cache = {d: {} for d in dsyms}
 
+    t_start = time.time()
+    skipped = {"n": 0}
+
     def work(d):
+        if time.time() - t_start > BUDGET_MIN * 60:
+            skipped["n"] += 1
+            return d, None
         try:
             return d, dex_pools(d)
         except Exception as e:
@@ -581,15 +622,23 @@ def main():
     for d in dsyms:
         if cache[d]:
             state["nodex"].pop(d, None)
+    if skipped["n"]:
+        print(f"time budget reached: {skipped['n']} lookups deferred to the next run")
 
-    alerts = []
+    alerts, near, wide = [], [], []
+    diag = {"symbols": len(symbols), "lookups": len(todo),
+            "with_pool": sum(1 for d in dsyms if cache[d]), "pools": 0, "tier_pass": 0,
+            "ambiguous": 0, "evaluated": 0, "too_wide": 0, "above_thr": 0, "no_network": 0}
     for sym in symbols:
         dsym, mult = split_multiplier(sym)
         for chain, pool in cache.get(dsym, {}).items():
+            diag["pools"] += 1
             t = tier(pool)
             if not t or not allowed_ok(allowed, sym, chain):
                 continue
+            diag["tier_pass"] += 1
             if pool["ambiguous"] and SKIP_AMBIGUOUS:
+                diag["ambiguous"] += 1
                 continue
             risky = t == "risky"
             dex_price = pool["price"] * mult
@@ -600,19 +649,27 @@ def main():
                 bid, ask, _, exact = bk[sym]
                 mid = (bid + ask) / 2
                 gap = abs(dex_price / mid - 1) * 100
-                if gap > (MEME_MAX_SPREAD if risky else MAX_SPREAD):
+                cap = MEME_MAX_SPREAD if risky else MAX_SPREAD
+                if cap > 0 and gap > cap:
+                    diag["too_wide"] += 1
+                    wide.append((gap, sym, ex, chain, pool["liq"]))
                     continue
+                diag["evaluated"] += 1
+                near.append((max(net_pct(d, ex, bid, ask, dex_price, pool["liq"], risky, EXTRA_COST)
+                                 for d in ("dex2cex", "cex2dex")), sym, ex, chain, gap, pool["liq"], risky))
                 for direction in ("dex2cex", "cex2dex"):
                     net = net_pct(direction, ex, bid, ask, dex_price, pool["liq"], risky, EXTRA_COST)
-                    if net < thr:
+                    if net < thr or net <= 0:
                         continue
+                    diag["above_thr"] += 1
                     v = verify(ex, sym, chain, direction, pool["addr"], mid)
                     if v is None:
+                        diag["no_network"] += 1
                         continue
                     if v["fee_usd"]:
                         net = net_pct(direction, ex, bid, ask, dex_price, pool["liq"], risky,
                                       EXTRA_COST + v["fee_usd"])
-                        if net < thr:
+                        if net < thr or net <= 0:
                             continue
                     key = f"{ex}:{sym}:{chain}:{direction}"
                     if now - state["cool"].get(key, 0) < COOLDOWN_MIN * 60:
@@ -621,42 +678,53 @@ def main():
                     alerts.append((net, sym, ex, chain, direction, bid, ask, exact, dex_price, pool, risky, v))
 
     alerts.sort(key=lambda a: -a[0])
-    for net, sym, ex, chain, direction, bid, ask, exact, dex_price, pool, risky, v in alerts[:MAX_ALERTS]:
+    blocks = []
+    for i, (net, sym, ex, chain, direction, bid, ask, exact, dex_price, pool, risky, v) in enumerate(alerts[:MAX_ALERTS], 1):
         exn, chn = EX_NAMES.get(ex, ex), chain_name(chain)
+        gap = abs(dex_price / ((bid + ask) / 2) - 1) * 100
         if direction == "dex2cex":
             label = f"اشتر من DEX ← بع في {exn}"
             need = f"ستودع {sym} على شبكة {chn} في {exn}"
         else:
             label = f"اشتر من {exn} ← بع في DEX"
             need = f"ستسحب {sym} من {exn} على شبكة {chn}"
-        lines = []
-        if risky:
-            lines.append("⚠️ مخاطرة عالية (سيولة منخفضة / ميم)")
-        lines += [
-            f"فرصة أربتراج: {sym}",
-            f"المنصة: {exn} | الشبكة: {chn} ({pool['dex']})",
-            f"الاتجاه: {label}",
-            f"صافي الربح التقديري: {net:.2f}% على {TRADE_SIZE:g} USDT (نحو {net * TRADE_SIZE / 100:.2f}$)",
-            f"{exn}: bid {bid} / ask {ask}" + ("" if exact else " (سعر تقريبي)"),
-            f"DEX: {dex_price:.8g}",
-            f"السيولة: ${pool['liq']:,.0f} | حجم 24س: ${pool['vol']:,.0f}",
-            f"عقد الأصل: {pool['addr']}",
-            pool["url"] or "",
-        ]
+        lines = [f"{i}) {sym} | {exn} ↔ {chn} ({pool['dex']})",
+                 f"{label}",
+                 f"صافي {net:+.2f}% (نحو {net * TRADE_SIZE / 100:.2f}$ على {TRADE_SIZE:g}$) | فرق إجمالي {gap:.1f}%",
+                 f"{exn}: {bid} / {ask}" + ("" if exact else " (تقريبي)") + f" | DEX: {dex_price:.8g}",
+                 f"سيولة ${pool['liq']:,.0f} | حجم 24س ${pool['vol']:,.0f}",
+                 f"العقد: {pool['addr']}",
+                 pool["url"] or ""]
+        flags = []
+        if pool["liq"] < THIN_LIQ:
+            flags.append("⚠️ سيولة ضعيفة")
+        if gap > BIG_GAP_WARN:
+            flags.append("⚠️ فرق كبير جداً (غالباً أصل مختلف)")
+        if pool["ambiguous"]:
+            flags.append("⚠️ أكثر من عقد بنفس الرمز")
         if v["status"] == "confirmed":
-            lines.append(f"✅ الشبكة مؤكدة في {exn}: {need}")
+            flags.append(f"✅ الشبكة مؤكدة ({need})")
             if v["fee_usd"]:
-                lines.append(f"رسوم السحب محسوبة: نحو {v['fee_usd']:.2f}$")
+                flags.append(f"رسوم السحب محسوبة {v['fee_usd']:.2f}$")
             if v["match"]:
-                lines.append("✅ عقد الأصل مطابق لما في المنصة")
+                flags.append("✅ العقد مطابق للمنصة")
         else:
-            lines.append(f"⚠️ الشبكة غير مؤكدة، تحقق يدوياً: {need}")
-        if risky:
-            lines.append("افحص العقد في honeypot.is؛ ضريبة البيع قد تلغي الربح.")
-        send("\n".join(lines))
+            flags.append(f"الشبكة غير مؤكدة: {need}")
+        lines.append(" | ".join(flags))
+        blocks.append("\n".join(lines))
+    if blocks:
+        msg = "📈 فرص أربتراج (مرتبة بصافي الربح؛ تحقق قبل أي تنفيذ)\n\n"
+        for blk in blocks:
+            if len(msg) + len(blk) > 3600:
+                send(msg)
+                msg = ""
+            msg += blk + "\n\n"
+        if msg.strip():
+            send(msg)
 
     new_listings(books, state, now)
     movers(books, cache, state, now)
+    diag_report(diag, near, wide, state, now)
 
     state["cool"] = {k: t for k, t in state["cool"].items() if now - t < 86400}
     state["nodex"] = {k: t for k, t in state["nodex"].items() if now - t < NEG_CACHE_H * 3600}
