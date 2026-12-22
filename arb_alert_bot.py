@@ -601,9 +601,19 @@ def dex_pools(symbol: str) -> dict[str,dict]:
 
 
 def pool_tier(pool: dict) -> str | None:
-    if MEME_MODE and pool["liq"]>=MEME_MIN_LIQ and pool["vol"]>=MEME_MIN_VOL and pool["txn"]>=MEME_MIN_TXNS and pool["age_h"]>=MEME_MIN_AGE_H: return "risky"
+    if MEME_MODE:
+        if pool["liq"]>=MEME_MIN_LIQ and pool["vol"]>=MEME_MIN_VOL and pool["txn"]>=MEME_MIN_TXNS and pool["age_h"]>=MEME_MIN_AGE_H: return "risky"
+        return None
     if pool["liq"]>=MIN_LIQ and pool["vol"]>=MIN_VOL and pool["txn"]>=MIN_TXNS and pool["age_h"]>=MIN_AGE_H: return "normal"
     return None
+
+
+def profit_threshold(risky: bool) -> float:
+    return MEME_MIN_NET if risky else MIN_NET
+
+
+def execution_slippage(risky: bool) -> float:
+    return SLIPPAGE+(MEME_SLIPPAGE if risky else 0)
 
 
 def estimate_net(direction: str, ex: str, bid: float, ask: float, dex_price: float, liq: float,
@@ -611,7 +621,7 @@ def estimate_net(direction: str, ex: str, bid: float, ask: float, dex_price: flo
     if TRADE_SIZE<=0: return -100
     # Preliminary screen only: reported liquidity may be absent, stale, or describe
     # one pool while Kyber routes over several. The final quote prices real impact.
-    slip=(SLIPPAGE+(MEME_SLIPPAGE if risky else 0))/100
+    slip=execution_slippage(risky)/100
     fee=cex_fee_pct(ex)/100
     if direction=="dex2cex": gross=bid*(1-fee)/(dex_price*(1+slip)*(1+DEX_FEE/100))-1
     else: gross=dex_price*(1-slip)*(1-DEX_FEE/100)/(ask*(1+fee))-1
@@ -662,7 +672,7 @@ def confirmed_net(direction: str,exchange: str,symbol: str,chain: str,pool: dict
         out,route_cost=kyber_quote(chain,addr,stable,int(Decimal(str(amount))*Decimal(10)**decimals))
         usd=out/(10**stable_dec)
     network_cost=max(gas_cost(chain),route_cost)
-    safety=SLIPPAGE+(MEME_SLIPPAGE if pool.get("risky") else 0)
+    safety=execution_slippage(bool(pool.get("risky")))
     return (usd/TRADE_SIZE-1)*100-(extra+network_cost)/TRADE_SIZE*100-safety
 
 
@@ -678,11 +688,21 @@ def save_state(state: dict) -> None:
     tmp.write_text(json.dumps(state,ensure_ascii=False),encoding="utf-8"); tmp.replace(STATE_FILE)
 
 
-def send_tickers(symbols: list[str]) -> bool:
-    text="\n".join(symbols)  # Telegram alert payload is ticker-only, by user preference.
+def format_alert(row: tuple) -> str:
+    _,symbol,exchange,chain,direction = row[:5]
+    exchange_names={"bingx":"BingX","binance":"Binance","bybit":"Bybit","okx":"OKX",
+                    "kucoin":"KuCoin","gate":"Gate.io","lbank":"LBank","kraken":"Kraken","coinbase":"Coinbase"}
+    cex=exchange_names.get(str(exchange).lower(),str(exchange))
+    dex=f"KyberSwap ({CHAIN_CONFIG.get(chain,{}).get('name',chain)})"
+    buy,sell=(dex,cex) if direction=="dex2cex" else (cex,dex)
+    return f"{symbol} | شراء من: {buy} | بيع إلى: {sell}"
+
+
+def send_alerts(alerts: list[str]) -> bool:
+    text="\n".join(alerts)
     if not text: return False
     if not TG_TOKEN or not TG_CHAT:
-        print("Telegram credentials missing; ticker-only alerts follow:", file=sys.stderr)
+        print("Telegram credentials missing; verified route alerts follow:", file=sys.stderr)
         print(text); return False
     try:
         response=requests.post(f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage",json={"chat_id":TG_CHAT,"text":text,"disable_web_page_preview":True},timeout=20)
@@ -691,7 +711,7 @@ def send_tickers(symbols: list[str]) -> bool:
         body=response.json()
         if not isinstance(body,dict) or body.get("ok") is not True:
             print("Telegram send failed: API did not confirm delivery",file=sys.stderr); return False
-        print(f"Telegram accepted {len(symbols)} ticker-only alert(s)")
+        print(f"Telegram accepted {len(alerts)} verified route alert(s)")
         return True
     except Exception as exc:
         print(f"Telegram send failed ({type(exc).__name__})",file=sys.stderr); return False
@@ -707,7 +727,7 @@ def verify_wallet(alerts: list[tuple]) -> list[tuple]:
         try: actual=confirmed_net(direction,ex,symbol,chain,pool,bid,ask,extra,exchange_obj,pair)
         except Exception as exc:
             print(f"route quote failed {symbol}/{chain} ({type(exc).__name__})",file=sys.stderr); continue
-        threshold=MEME_MIN_NET if risky else MIN_NET
+        threshold=profit_threshold(risky)
         if actual>0 and actual>=threshold: confirmed.append((actual,)+row[1:])
     return confirmed
 
@@ -803,7 +823,7 @@ def main() -> None:
             if pool.get("ambiguous") and SKIP_AMBIGUOUS:
                 diag["ambiguous_rejected"]+=1;continue
             if not contract_is_verified(chain,pool["addr"],dex_symbol):diag["identity_rejected"]+=1;continue
-            pool["risky"]=kind=="risky"; price=pool["price"]*mult; threshold=MEME_MIN_NET if pool["risky"] else MIN_NET
+            pool["risky"]=kind=="risky"; price=pool["price"]*mult; threshold=profit_threshold(pool["risky"])
             for ex,market_data in books.items():
                 quote=market_data.get(symbol)
                 if not quote or quote[2]<MIN_CEX_VOL:continue
@@ -838,14 +858,14 @@ def main() -> None:
     final=sorted(by_coin.values(),key=lambda row:-row[0])[:MAX_ALERTS]
     sent=0
     if final:
-        tickers=[row[1] for row in final]
-        if send_tickers(tickers):
+        alerts=[format_alert(row) for row in final]
+        if send_alerts(alerts):
             for row in final:state["cool"][row[1]]=now
-            sent=len(tickers)
+            sent=len(alerts)
     else:print("no verified high-net opportunities")
     print("scan_diagnostics:",json.dumps(diag,ensure_ascii=False,sort_keys=True))
     state["cool"]={k:v for k,v in state["cool"].items() if now-num(v)<86400}
     state["nodex"]={k:v for k,v in state["nodex"].items() if now-num(v)<NEG_CACHE_H*3600}
-    save_state(state); print(f"done: {sent} ticker-only alerts")
+    save_state(state); print(f"done: {sent} verified route alerts")
 
 if __name__=="__main__":main()

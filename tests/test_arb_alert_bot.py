@@ -149,14 +149,28 @@ class LiquidityVolumeTests(unittest.TestCase):
             self.assertEqual(bot.pool_tier(pool), "normal")
             self.assertIsNone(bot.pool_tier({**pool, "age_h": 23}))
 
-    def test_meme_zero_transactions_and_age_limit(self):
+    def test_meme_mode_uses_conservative_tier_for_unclassified_pools(self):
         pool = {"liq": 0, "vol": 0, "txn": 0, "age_h": 72}
         with mock.patch.multiple(
             bot, MEME_MODE=True, MEME_MIN_LIQ=0, MEME_MIN_VOL=0,
-            MEME_MIN_TXNS=0, MEME_MIN_AGE_H=72, MIN_AGE_H=73,
+            MEME_MIN_TXNS=0, MEME_MIN_AGE_H=72, MIN_LIQ=0, MIN_VOL=0,
+            MIN_TXNS=0, MIN_AGE_H=0,
         ):
-            self.assertEqual(bot.pool_tier(pool), "risky")
+            self.assertIsNone(bot.pool_tier({**pool, "age_h": 24}))
             self.assertIsNone(bot.pool_tier({**pool, "age_h": 71}))
+            self.assertEqual(bot.pool_tier(pool), "risky")
+
+    def test_risky_tier_enforces_eight_percent_and_two_percent_extra_slippage(self):
+        with mock.patch.multiple(
+            bot, MEME_MIN_NET=8, MIN_NET=0, SLIPPAGE=0, MEME_SLIPPAGE=2,
+            DEX_FEE=0, FEES={"bingx": 0}, TRADE_SIZE=100,
+        ):
+            self.assertEqual(bot.profit_threshold(True), 8)
+            self.assertEqual(bot.execution_slippage(True), 2)
+            risky = bot.estimate_net("dex2cex", "bingx", 1.1, 1.11, 1, 0, True, 0)
+            normal = bot.estimate_net("dex2cex", "bingx", 1.1, 1.11, 1, 0, False, 0)
+        self.assertLess(risky, 8)
+        self.assertGreater(normal, 8)
 
     def test_missing_reported_liquidity_does_not_prevent_preliminary_screen(self):
         zero = bot.estimate_net("dex2cex", "bingx", 1.2, 1.21, 1, 0, True, 0)
@@ -178,6 +192,18 @@ class LiquidityVolumeTests(unittest.TestCase):
 
 
 class ActualDepthTests(unittest.TestCase):
+    def test_confirmed_quote_applies_extra_meme_slippage(self):
+        pool = {"addr": "0x" + "1" * 40, "risky": True}
+        with mock.patch.object(bot, "token_decimals", return_value=0), mock.patch.object(
+            bot, "kyber_quote", return_value=(11 * 10**18, 0)
+        ), mock.patch.object(bot, "cex_fee_pct", return_value=0), mock.patch.object(
+            bot, "gas_cost", return_value=0
+        ), mock.patch.multiple(bot, TRADE_SIZE=10, SLIPPAGE=0, MEME_SLIPPAGE=2):
+            risky = bot.confirmed_net("cex2dex", "bingx", "ABC", "bsc", pool, 1, 1, 0, object(), "ABC/USDT")
+            ordinary = bot.confirmed_net("cex2dex", "bingx", "ABC", "bsc", {**pool, "risky": False}, 1, 1, 0, object(), "ABC/USDT")
+        self.assertAlmostEqual(risky, 8)
+        self.assertAlmostEqual(ordinary, 10)
+
     def test_single_sided_book_exposes_only_the_fillable_side(self):
         exchange = mock.Mock(id="testcex", has={"fetchOrderBook": True})
         exchange.fetch_order_book.return_value = {"bids": [[1, 20]], "asks": []}
@@ -207,15 +233,28 @@ class ActualDepthTests(unittest.TestCase):
 
 
 class TelegramTests(unittest.TestCase):
-    def test_sends_only_tickers_and_requires_api_confirmation(self):
+    def test_alert_names_currency_and_buy_sell_venues(self):
+        self.assertEqual(
+            bot.format_alert((0, "ABC", "bingx", "bsc", "dex2cex")),
+            "ABC | شراء من: KyberSwap (BSC) | بيع إلى: BingX",
+        )
+        self.assertEqual(
+            bot.format_alert((0, "ABC", "bingx", "bsc", "cex2dex")),
+            "ABC | شراء من: BingX | بيع إلى: KyberSwap (BSC)",
+        )
+
+    def test_sends_route_alerts_and_requires_api_confirmation(self):
         response = mock.Mock(ok=True, status_code=200)
         response.json.return_value = {"ok": True}
         with mock.patch.object(bot, "TG_TOKEN", "test-token"), mock.patch.object(
             bot, "TG_CHAT", "test-chat"
         ), mock.patch.object(bot.requests, "post", return_value=response) as post:
-            self.assertTrue(bot.send_tickers(["ABC", "XYZ"]))
+            self.assertTrue(bot.send_alerts([
+                "ABC | شراء من: KyberSwap (BSC) | بيع إلى: BingX",
+                "XYZ | شراء من: BingX | بيع إلى: KyberSwap (BSC)",
+            ]))
         payload = post.call_args.kwargs["json"]
-        self.assertEqual(payload["text"], "ABC\nXYZ")
+        self.assertEqual(payload["text"], "ABC | شراء من: KyberSwap (BSC) | بيع إلى: BingX\nXYZ | شراء من: BingX | بيع إلى: KyberSwap (BSC)")
         self.assertEqual(set(payload), {"chat_id", "text", "disable_web_page_preview"})
 
     def test_rejected_telegram_send_returns_false(self):
@@ -223,7 +262,7 @@ class TelegramTests(unittest.TestCase):
         with mock.patch.object(bot, "TG_TOKEN", "test-token"), mock.patch.object(
             bot, "TG_CHAT", "test-chat"
         ), mock.patch.object(bot.requests, "post", return_value=response):
-            self.assertFalse(bot.send_tickers(["ABC"]))
+            self.assertFalse(bot.send_alerts(["ABC | شراء من: BingX | بيع إلى: KyberSwap (BSC)"]))
 
 
 if __name__ == "__main__":
