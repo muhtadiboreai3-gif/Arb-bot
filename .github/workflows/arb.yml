@@ -71,13 +71,13 @@ jobs:
           MIN_TXNS_24H: ${{ vars.MIN_TXNS_24H }}
           MIN_AGE_HOURS: ${{ vars.MIN_AGE_HOURS }}
           BLOCKLIST: ${{ vars.BLOCKLIST }}
-          MEME_MODE: ${{ vars.MEME_MODE }}
-          MEME_MIN_LIQ_USD: ${{ vars.MEME_MIN_LIQ_USD }}
-          MEME_MIN_VOL_USD: ${{ vars.MEME_MIN_VOL_USD }}
-          MEME_MIN_NET_PCT: ${{ vars.MEME_MIN_NET_PCT }}
-          MEME_MIN_AGE_H: ${{ vars.MEME_MIN_AGE_H }}
-          MEME_MIN_TXNS: ${{ vars.MEME_MIN_TXNS }}
-          MEME_EXTRA_SLIPPAGE_PCT: ${{ vars.MEME_EXTRA_SLIPPAGE_PCT }}
+          MEME_MODE: "1"
+          MEME_MIN_LIQ_USD: "20000"
+          MEME_MIN_VOL_USD: "15000"
+          MEME_MIN_NET_PCT: "8"
+          MEME_MIN_AGE_H: "72"
+          MEME_MIN_TXNS: "200"
+          MEME_EXTRA_SLIPPAGE_PCT: "2"
           WALLET_CONFIRM: "1"
           REQUIRE_CONFIRMED_NETWORK: "0"
           UNKNOWN_CEX_WITHDRAW_FEE_USD: "1.0"
