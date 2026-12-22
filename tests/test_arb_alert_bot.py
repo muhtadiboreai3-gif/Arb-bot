@@ -1,3 +1,4 @@
+import base64
 import sys
 import unittest
 from pathlib import Path
@@ -115,6 +116,115 @@ class NetworkSafetyTests(unittest.TestCase):
         self.assertEqual(bot.failure_label(error), "HTTPError HTTP 401")
 
 
+class SolanaSupportTests(unittest.TestCase):
+    mint = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+    wrapped_sol = "So11111111111111111111111111111111111111112"
+
+    def test_solana_addresses_and_default_chain_are_recognized(self):
+        self.assertIn("solana", bot.CHAINS)
+        self.assertEqual(bot.solana_address(self.mint), self.mint)
+        self.assertEqual(bot.token_address("solana", self.wrapped_sol), self.wrapped_sol)
+        self.assertEqual(bot.solana_address("0" * 32), "")
+
+    def test_coingecko_exact_mint_and_symbol_are_required(self):
+        with mock.patch.object(bot, "CG_READY", True), mock.patch.object(
+            bot, "CG_INDEX", {("solana", self.mint): [("usdc", "USDC", "USD Coin")]}
+        ):
+            self.assertTrue(bot.contract_is_verified("solana", self.mint, "USDC"))
+            self.assertFalse(bot.contract_is_verified("solana", self.mint, "OTHER"))
+
+    def test_solana_decimals_are_read_from_a_valid_spl_mint_account(self):
+        raw = bytearray(82)
+        raw[44], raw[45] = 6, 1
+        response = {"result": {"value": {
+            "owner": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+            "data": [base64.b64encode(raw).decode(), "base64"],
+        }}}
+        with mock.patch.object(bot, "http_json", return_value=response) as request:
+            self.assertEqual(bot.token_decimals("solana", self.mint), 6)
+        self.assertEqual(request.call_args.args[:2], ("POST", "https://api.mainnet-beta.solana.com"))
+        self.assertEqual(request.call_args.kwargs["json"]["method"], "getAccountInfo")
+        bot.DECIMALS_CACHE.pop(("solana", self.mint), None)
+
+    def test_non_token_program_account_cannot_pass_mint_verification(self):
+        raw = bytearray(82)
+        raw[44], raw[45] = 6, 1
+        response = {"result": {"value": {
+            "owner": "11111111111111111111111111111111",
+            "data": [base64.b64encode(raw).decode(), "base64"],
+        }}}
+        with mock.patch.object(bot, "http_json", return_value=response):
+            with self.assertRaisesRegex(ValueError, "token program is invalid"):
+                bot.token_decimals("solana", self.mint)
+
+    def test_quote_uses_jupiter_without_taker_or_transaction(self):
+        response = {"inputMint": self.mint, "outputMint": self.wrapped_sol,
+                    "inAmount": "1000000", "outAmount": "17000000",
+                    "routePlan": [{"swapInfo": {}}], "transaction": None, "taker": None}
+        with mock.patch.object(bot.LIMITER_JUPITER, "wait"), mock.patch.object(
+            bot, "http_json", return_value=response
+        ) as request:
+            self.assertEqual(bot.jupiter_quote(self.mint, self.wrapped_sol, 1_000_000), (17_000_000, 0.0))
+        self.assertEqual(request.call_args.args[:2], ("GET", "https://api.jup.ag/swap/v2/order"))
+        self.assertEqual(request.call_args.kwargs["params"], {
+            "inputMint": self.mint, "outputMint": self.wrapped_sol, "amount": "1000000"
+        })
+        self.assertNotIn("taker", request.call_args.kwargs["params"])
+
+    def test_confirmed_profit_uses_jupiter_output_and_actual_cex_depth_both_ways(self):
+        pool = {"addr": self.wrapped_sol, "risky": True}
+        with mock.patch.object(bot, "token_decimals", return_value=0), mock.patch.object(
+            bot, "jupiter_quote", side_effect=[(12, 0.0), (12_000_000, 0.0)]
+        ), mock.patch.object(bot, "orderbook_sell_vwap", return_value=1.0), mock.patch.object(
+            bot, "cex_fee_pct", return_value=0.0
+        ), mock.patch.object(bot, "gas_cost", return_value=0.0), mock.patch.multiple(
+            bot, TRADE_SIZE=10, SLIPPAGE=0, MEME_SLIPPAGE=2
+        ):
+            dex_to_cex = bot.confirmed_net("dex2cex", "bingx", "ABC", "solana", pool,
+                                           1.0, 1.0, 0.0, mock.Mock(), "ABC/USDT")
+            cex_to_dex = bot.confirmed_net("cex2dex", "bingx", "ABC", "solana", pool,
+                                           1.0, 1.0, 0.0, mock.Mock(), "ABC/USDT")
+        self.assertAlmostEqual(dex_to_cex, 18.0)
+        self.assertAlmostEqual(cex_to_dex, 18.0)
+
+    def test_final_meme_confirmation_rejects_below_eight_percent(self):
+        row = (9.0, "ABC", "bingx", "solana", "dex2cex", 1.0, 1.0, True, 1.0,
+               {"addr": self.wrapped_sol}, True, {"fee_usd": 0.0}, mock.Mock(), "ABC/USDT")
+        with mock.patch.multiple(bot, WALLET_MAX=25, MEME_MIN_NET=8), mock.patch.object(
+            bot, "confirmed_net", side_effect=[7.99, 8.0]
+        ):
+            rejected = bot.verify_wallet([row])
+            accepted = bot.verify_wallet([row])
+        self.assertEqual(rejected, [])
+        self.assertEqual(accepted[0][0], 8.0)
+
+    def test_quote_rejects_any_response_containing_a_transaction(self):
+        response = {"inputMint": self.mint, "outputMint": self.wrapped_sol,
+                    "inAmount": "1", "outAmount": "1", "routePlan": [{}],
+                    "transaction": "unsigned-bytes", "taker": None}
+        with mock.patch.object(bot.LIMITER_JUPITER, "wait"), mock.patch.object(
+            bot, "http_json", return_value=response
+        ):
+            with self.assertRaisesRegex(ValueError, "unexpectedly includes a transaction"):
+                bot.jupiter_quote(self.mint, self.wrapped_sol, 1)
+
+    def test_solana_cex_network_availability_stays_unchecked(self):
+        with mock.patch.object(bot, "REQUIRE_CONFIRMED_NETWORK", False), mock.patch.object(
+            bot, "UNKNOWN_CEX_WITHDRAW_FEE_USD", 1.0
+        ):
+            withdraw = bot.verify_network("bingx", {}, "ABC", "solana", "cex2dex", self.mint, 1)
+            deposit = bot.verify_network("bingx", {}, "ABC", "solana", "dex2cex", self.mint, 1)
+        self.assertEqual(withdraw["fee_usd"], 1.0)
+        self.assertEqual(deposit["fee_usd"], 0.0)
+        self.assertFalse(withdraw["network_confirmed"])
+
+    def test_alert_names_jupiter_and_solana_as_the_dex_venue(self):
+        self.assertEqual(
+            bot.format_alert((0, "ABC", "bingx", "solana", "dex2cex")),
+            "ABC | شراء من: Jupiter (Solana) | بيع إلى: BingX",
+        )
+
+
 class LiquidityVolumeTests(unittest.TestCase):
     def test_zero_volume_cex_market_is_kept_for_orderbook_validation(self):
         class FakeExchange:
@@ -200,6 +310,18 @@ class LiquidityVolumeTests(unittest.TestCase):
             pools = bot.dex_pools("ABC")
         self.assertEqual(pools["bsc"]["liq"], 0)
         self.assertEqual(pools["bsc"]["txn"], 0)
+
+    def test_zero_liquidity_solana_pool_is_discovered(self):
+        response = mock.Mock(status_code=200)
+        response.json.return_value = {"pairs": [{
+            "chainId": "solana", "baseToken": {"symbol": "ABC", "address": "So11111111111111111111111111111111111111112"},
+            "priceUsd": "1.0", "liquidity": {"usd": 0}, "volume": {"h24": 0},
+            "txns": {"h24": {"buys": 0, "sells": 0}}, "pairCreatedAt": 1,
+        }]}
+        with mock.patch.object(bot.LIMITER_DEX, "wait"), mock.patch.object(bot.requests, "get", return_value=response):
+            pools = bot.dex_pools("ABC")
+        self.assertEqual(pools["solana"]["liq"], 0)
+        self.assertEqual(pools["solana"]["txn"], 0)
 
 
 class ActualDepthTests(unittest.TestCase):

@@ -45,6 +45,7 @@ jobs:
           KYBER_API_BASE: ${{ vars.KYBER_API_BASE }}
           CHAIN_CONFIG_JSON: ${{ vars.CHAIN_CONFIG_JSON }}
           CHAINS: ${{ vars.CHAINS }}
+          ADDITIONAL_CHAINS: "solana"
           EXCHANGES: ${{ vars.EXCHANGES }}
           QUOTE_CURRENCIES: ${{ vars.QUOTE_CURRENCIES }}
           TRADE_SIZE: ${{ vars.TRADE_SIZE }}
@@ -82,7 +83,7 @@ jobs:
           REQUIRE_CONFIRMED_NETWORK: "0"
           UNKNOWN_CEX_WITHDRAW_FEE_USD: "1.0"
           WALLET_MAX_CHECKS: ${{ vars.WALLET_MAX_CHECKS }}
-          MAX_SYMBOLS: ${{ vars.MAX_SYMBOLS }}
+          MAX_SYMBOLS: "0"
           MAX_ALERTS: ${{ vars.MAX_ALERTS }}
           MAX_MARKETS_PER_EXCHANGE: ${{ vars.MAX_MARKETS_PER_EXCHANGE }}
           RUN_BUDGET_MIN: ${{ vars.RUN_BUDGET_MIN }}

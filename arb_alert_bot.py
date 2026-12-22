@@ -2,12 +2,12 @@
 """arb-alert v5: read-only CEX↔DEX arbitrage alerts.
 
 Not universal coverage: CCXT capabilities vary by exchange; DexScreener indexes only
-supported pairs/chains; CoinGecko only verifies listed contracts; Kyber quotes only
-configured supported EVM chains. No trade, signing, or transfer methods are implemented.
+supported pairs/chains; CoinGecko only verifies listed contracts; Kyber quotes configured
+EVM chains and Jupiter provides quote-only Solana routes. No trade, signing, or transfer methods are implemented.
 Telegram alerts include the coin ticker and verified buy/sell venues.
 """
 from __future__ import annotations
-import hashlib, hmac, json, os, re, sys, time, threading
+import base64, hashlib, hmac, json, os, re, sys, time, threading
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from pathlib import Path
@@ -39,7 +39,7 @@ def json_env(name: str, default: Any) -> Any:
         return default
 
 
-# KyberSwap Aggregator-supported EVM routes; add chains only with explicit config.
+# Built-in EVM routes use KyberSwap; Solana quotes use Jupiter. Other chains need explicit config.
 DEFAULT_CHAIN_CONFIG = {
     "bsc": {"name":"BSC", "dex_chain_id":"bsc", "coingecko_platform_id":"binance-smart-chain", "kyber_chain":"bsc", "rpc":"https://bsc-dataseed.binance.org", "stable_address":"0x55d398326f99059fF775485246999027B3197955", "stable_decimals":18},
     "base": {"name":"Base", "dex_chain_id":"base", "coingecko_platform_id":"base", "kyber_chain":"base", "rpc":"https://mainnet.base.org", "stable_address":"0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", "stable_decimals":6},
@@ -49,6 +49,7 @@ DEFAULT_CHAIN_CONFIG = {
     "avalanche": {"name":"Avalanche", "dex_chain_id":"avalanche", "coingecko_platform_id":"avalanche", "kyber_chain":"avalanche", "rpc":"https://api.avax.network/ext/bc/C/rpc", "stable_address":"0x9702230A8Ea53601f5cD2dc00fDBc13d4dF4A8c7", "stable_decimals":6},
     "ethereum": {"name":"Ethereum", "dex_chain_id":"ethereum", "coingecko_platform_id":"ethereum", "kyber_chain":"ethereum", "rpc":"https://ethereum-rpc.publicnode.com", "stable_address":"0xdAC17F958D2ee523a2206206994597C13D831ec7", "stable_decimals":6},
     "linea": {"name":"Linea", "dex_chain_id":"linea", "coingecko_platform_id":"linea", "kyber_chain":"linea", "rpc":"https://rpc.linea.build", "stable_address":"0xA219439258ca9da29E9Cc4cE5596924745e12B93", "stable_decimals":6},
+    "solana": {"name":"Solana", "dex_chain_id":"solana", "coingecko_platform_id":"solana", "kyber_chain":"", "rpc":"https://api.mainnet-beta.solana.com", "stable_address":"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", "stable_decimals":6, "solana":True},
 }
 CHAIN_CONFIG = {key: dict(value) for key, value in DEFAULT_CHAIN_CONFIG.items()}
 _custom_chains = json_env("CHAIN_CONFIG_JSON", {})
@@ -57,7 +58,10 @@ if isinstance(_custom_chains, dict):
         if isinstance(value, dict):
             name = str(key).strip().lower()
             CHAIN_CONFIG[name] = {**CHAIN_CONFIG.get(name, {}), **value}
-CHAINS = [x.strip().lower() for x in env("CHAINS", ",".join(DEFAULT_CHAIN_CONFIG)).split(",") if x.strip()]
+CHAINS = list(dict.fromkeys(
+    [x.strip().lower() for x in env("CHAINS", ",".join(DEFAULT_CHAIN_CONFIG)).split(",") if x.strip()]
+    + [x.strip().lower() for x in env("ADDITIONAL_CHAINS", "").split(",") if x.strip()]
+))
 unknown_chains = [x for x in CHAINS if x not in CHAIN_CONFIG]
 if unknown_chains: print("chains missing CHAIN_CONFIG_JSON:", ",".join(unknown_chains), file=sys.stderr)
 CHAINS = [x for x in CHAINS if x in CHAIN_CONFIG]
@@ -97,6 +101,8 @@ BINGX = "https://open-api.bingx.com"
 DEXS_SEARCH = "https://api.dexscreener.com/latest/dex/search"
 CG_BASE = env("COINGECKO_API_BASE", "https://api.coingecko.com/api/v3").rstrip("/")
 KYBER_BASE = env("KYBER_API_BASE", "https://aggregator-api.kyberswap.com").rstrip("/")
+JUPITER_BASE = env("JUPITER_API_BASE", "https://api.jup.ag/swap/v2").rstrip("/")
+JUPITER_KEY = env("JUPITER_API_KEY", "")
 STATE_FILE = Path(env("STATE_FILE", "state.json"))
 TG_TOKEN, TG_CHAT = os.getenv("TELEGRAM_TOKEN", "").strip(), os.getenv("TELEGRAM_CHAT_ID", "").strip()
 BINGX_KEY, BINGX_SECRET = os.getenv("BINGX_API_KEY", "").strip(), os.getenv("BINGX_API_SECRET", "").strip()
@@ -115,7 +121,7 @@ class Limiter:
             now = time.monotonic(); delay = max(0.0, self.next - now); self.next = max(now, self.next) + self.delay
         if delay: time.sleep(delay)
 
-LIMITER_DEX, LIMITER_CG, LIMITER_KYBER = Limiter(4.5), Limiter(.4), Limiter(2.5)
+LIMITER_DEX, LIMITER_CG, LIMITER_KYBER, LIMITER_JUPITER = Limiter(4.5), Limiter(.4), Limiter(2.5), Limiter(.45)
 
 CEX_DIAGNOSTICS: dict[str, dict] = {}
 
@@ -171,6 +177,26 @@ def split_multiplier(symbol: str) -> tuple[str, float]:
 def contract(address: Any) -> str:
     value = str(address or "").strip()
     return value.lower() if EVM_ADDRESS.fullmatch(value) else ""
+
+
+SOLANA_B58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+SOLANA_TOKEN_PROGRAMS = {"TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"}
+
+def solana_address(address: Any) -> str:
+    value = str(address or "").strip()
+    if not 32 <= len(value) <= 44: return ""
+    number = 0
+    for char in value:
+        digit = SOLANA_B58_ALPHABET.find(char)
+        if digit < 0: return ""
+        number = number * 58 + digit
+    body = number.to_bytes((number.bit_length() + 7) // 8, "big") if number else b""
+    decoded = b"\0" * (len(value) - len(value.lstrip("1"))) + body
+    return value if len(decoded) == 32 else ""
+
+
+def token_address(chain: str, address: Any) -> str:
+    return solana_address(address) if CHAIN_CONFIG.get(chain, {}).get("solana") else contract(address)
 
 
 def gas_cost(chain: str) -> float:
@@ -479,6 +505,10 @@ def cex_network_records(currency: dict, symbol: str) -> list[dict]:
 def verify_network(exchange_id: str, currencies: dict, symbol: str, chain: str, direction: str,
                    dex_address: str, ask: float) -> dict | None:
     base_symbol, _ = split_multiplier(symbol)
+    if CHAIN_CONFIG.get(chain, {}).get("solana"):
+        if REQUIRE_CONFIRMED_NETWORK: return None
+        fee_usd = UNKNOWN_CEX_WITHDRAW_FEE_USD if direction == "cex2dex" else 0.0
+        return {"fee_usd":fee_usd,"match":False,"network_confirmed":False}
     expected_contract = contract(dex_address)
     if not expected_contract: return None
     if exchange_id == "bingx":
@@ -542,7 +572,8 @@ def load_coingecko() -> None:
                 symbol = str(coin_data.get("symbol") or "").upper()
                 if symbol: CG_SYMBOLS.add(symbol)
                 for platform,address in (coin_data.get("platforms") or {}).items():
-                    chain, addr = CG_PLATFORM.get(platform), contract(address)
+                    chain = CG_PLATFORM.get(platform)
+                    addr = token_address(chain, address) if chain else ""
                     if chain and addr:
                         CG_INDEX.setdefault((chain,addr),[]).append((str(coin_data.get("id") or ""),symbol,str(coin_data.get("name") or "")))
             CG_READY = True; print(f"CoinGecko contract records: {len(CG_INDEX)}"); return
@@ -552,7 +583,7 @@ def load_coingecko() -> None:
 
 def contract_is_verified(chain: str, address: str, symbol: str) -> bool:
     if not CG_READY: return False
-    matches = CG_INDEX.get((chain,contract(address)),[])
+    matches = CG_INDEX.get((chain,token_address(chain,address)),[])
     symbols = {row[1] for row in matches if row[1]}
     return symbol.upper() in symbols and len(symbols) == 1
 
@@ -585,10 +616,10 @@ def dex_pools(symbol: str) -> dict[str,dict]:
         if chain not in CHAINS: continue
         token = pair.get("baseToken") or {}
         if str(token.get("symbol") or "").upper() != symbol.upper(): continue
-        address, price = contract(token.get("address")), num(pair.get("priceUsd"))
+        address, price = token_address(chain, token.get("address")), num(pair.get("priceUsd"))
         liq = num((pair.get("liquidity") or {}).get("usd"))
         # A missing/zero reported pool liquidity figure is not an execution test.
-        # A verified identity and a profitable executable Kyber quote remain mandatory.
+        # A verified identity and a profitable executable aggregator quote remain mandatory.
         if not address or price<=0: continue
         tx = (pair.get("txns") or {}).get("h24") or {}; created = num(pair.get("pairCreatedAt"))
         record = {"price":price,"liq":liq,"vol":num((pair.get("volume") or {}).get("h24")),
@@ -638,12 +669,26 @@ def estimate_net(direction: str, ex: str, bid: float, ask: float, dex_price: flo
 DECIMALS_CACHE: dict[tuple[str,str],int] = {}
 
 def token_decimals(chain: str,address: str) -> int:
-    key=(chain,address.lower())
+    normalized=token_address(chain,address)
+    if not normalized: raise ValueError("invalid token address")
+    key=(chain,normalized if CHAIN_CONFIG[chain].get("solana") else normalized.lower())
     if key not in DECIMALS_CACHE:
-        response=http_json("POST",str(CHAIN_CONFIG[chain]["rpc"]),json={"jsonrpc":"2.0","id":1,"method":"eth_call","params":[{"to":address,"data":"0x313ce567"},"latest"]},timeout=20)
-        value=response.get("result")
-        if not isinstance(value,str) or not value.startswith("0x"): raise ValueError("token decimals unavailable")
-        decimals=int(value,16)
+        if CHAIN_CONFIG[chain].get("solana"):
+            response=http_json("POST",str(CHAIN_CONFIG[chain]["rpc"]),json={"jsonrpc":"2.0","id":1,"method":"getAccountInfo","params":[normalized,{"encoding":"base64","commitment":"finalized"}]},timeout=20)
+            account=(response.get("result") or {}).get("value")
+            if not isinstance(account,dict) or account.get("owner") not in SOLANA_TOKEN_PROGRAMS:
+                raise ValueError("Solana mint account or token program is invalid")
+            data=account.get("data")
+            if not isinstance(data,list) or len(data)<1 or not isinstance(data[0],str):
+                raise ValueError("Solana mint data unavailable")
+            raw=base64.b64decode(data[0],validate=True)
+            if len(raw)<46 or raw[45]!=1: raise ValueError("Solana mint is not initialized")
+            decimals=raw[44]
+        else:
+            response=http_json("POST",str(CHAIN_CONFIG[chain]["rpc"]),json={"jsonrpc":"2.0","id":1,"method":"eth_call","params":[{"to":normalized,"data":"0x313ce567"},"latest"]},timeout=20)
+            value=response.get("result")
+            if not isinstance(value,str) or not value.startswith("0x"): raise ValueError("token decimals unavailable")
+            decimals=int(value,16)
         if not 0<=decimals<=36: raise ValueError("invalid token decimals")
         DECIMALS_CACHE[key]=decimals
     return DECIMALS_CACHE[key]
@@ -662,7 +707,49 @@ def kyber_quote(chain: str,token_in: str,token_out: str,amount: int) -> tuple[in
     return int(out),cost
 
 
+def jupiter_quote(token_in: str,token_out: str,amount: int) -> tuple[int,float]:
+    if amount<=0 or not solana_address(token_in) or not solana_address(token_out):
+        raise ValueError("invalid Jupiter quote amount or mint")
+    headers={"User-Agent":"arb-alert/5.0"}
+    if JUPITER_KEY: headers["x-api-key"]=JUPITER_KEY
+    LIMITER_JUPITER.wait()
+    data=http_json("GET",f"{JUPITER_BASE}/order",params={"inputMint":token_in,"outputMint":token_out,"amount":str(amount)},headers=headers,timeout=25)
+    if data.get("transaction") is not None or data.get("taker") not in (None,""):
+        raise ValueError("Jupiter quote-only response unexpectedly includes a transaction or taker")
+    if data.get("inputMint")!=token_in or data.get("outputMint")!=token_out or int(data.get("inAmount",0))!=amount:
+        raise ValueError("Jupiter quote does not match requested route")
+    out=int(data.get("outAmount",0))
+    if out<=0: raise ValueError("Jupiter returned no executable quote")
+    if not data.get("routePlan"): raise ValueError("Jupiter returned no route plan")
+    # Jupiter's output amount includes routed swap/platform fees; the existing
+    # conservative fixed network-cost estimate remains applied by confirmed_net.
+    return out,0.0
+
+
+def confirmed_solana_net(direction: str,exchange: str,symbol: str,pool: dict,bid: float,ask: float,
+                         extra: float,exchange_obj: Any,pair: str) -> float:
+    cfg=CHAIN_CONFIG["solana"]; stable=solana_address(cfg.get("stable_address")); addr=solana_address(pool["addr"])
+    if not stable or not addr: raise ValueError("Solana mint configuration is invalid")
+    stable_dec=int(cfg.get("stable_decimals",6)); decimals=token_decimals("solana",addr)
+    _,multiplier=split_multiplier(symbol); fee=cex_fee_pct(exchange)/100
+    if direction=="dex2cex":
+        out,route_cost=jupiter_quote(stable,addr,int(Decimal(str(TRADE_SIZE))*Decimal(10)**stable_dec))
+        token_amount=out/(10**decimals)/multiplier
+        actual_bid=orderbook_sell_vwap(exchange_obj,pair,token_amount)
+        if not actual_bid: raise ValueError("CEX bid depth cannot fill Jupiter output")
+        usd=token_amount*actual_bid*(1-fee)
+    else:
+        amount=TRADE_SIZE/ask*(1-fee)*multiplier
+        out,route_cost=jupiter_quote(addr,stable,int(Decimal(str(amount))*Decimal(10)**decimals))
+        usd=out/(10**stable_dec)
+    network_cost=max(gas_cost("solana"),route_cost)
+    safety=execution_slippage(bool(pool.get("risky")))
+    return (usd/TRADE_SIZE-1)*100-(extra+network_cost)/TRADE_SIZE*100-safety
+
+
 def confirmed_net(direction: str,exchange: str,symbol: str,chain: str,pool: dict,bid: float,ask: float,extra: float,exchange_obj: Any,pair: str) -> float:
+    if CHAIN_CONFIG.get(chain,{}).get("solana"):
+        return confirmed_solana_net(direction,exchange,symbol,pool,bid,ask,extra,exchange_obj,pair)
     cfg=CHAIN_CONFIG[chain]; stable=contract(cfg.get("stable_address"))
     if not stable: raise ValueError("stable asset contract missing")
     stable_dec=int(cfg.get("stable_decimals",6)); addr=pool["addr"]; decimals=token_decimals(chain,addr)
@@ -699,7 +786,8 @@ def format_alert(row: tuple) -> str:
     exchange_names={"bingx":"BingX","binance":"Binance","bybit":"Bybit","okx":"OKX",
                     "kucoin":"KuCoin","gate":"Gate.io","lbank":"LBank","kraken":"Kraken","coinbase":"Coinbase"}
     cex=exchange_names.get(str(exchange).lower(),str(exchange))
-    dex=f"KyberSwap ({CHAIN_CONFIG.get(chain,{}).get('name',chain)})"
+    dex_name="Jupiter" if CHAIN_CONFIG.get(chain,{}).get("solana") else "KyberSwap"
+    dex=f"{dex_name} ({CHAIN_CONFIG.get(chain,{}).get('name',chain)})"
     buy,sell=(dex,cex) if direction=="dex2cex" else (cex,dex)
     return f"{symbol} | شراء من: {buy} | بيع إلى: {sell}"
 
@@ -727,7 +815,7 @@ def verify_wallet(alerts: list[tuple]) -> list[tuple]:
     confirmed=[]
     for row in sorted(alerts,key=lambda item:-item[0])[:WALLET_MAX]:
         rough,symbol,ex,chain,direction,bid,ask,exact,dex_price,pool,risky,network,exchange_obj,pair=row
-        if not CHAIN_CONFIG.get(chain,{}).get("kyber_chain"): continue
+        if not CHAIN_CONFIG.get(chain,{}).get("solana") and not CHAIN_CONFIG.get(chain,{}).get("kyber_chain"): continue
         pool["risky"]=risky
         extra=network.get("fee_usd",0) if direction=="cex2dex" else 0
         try: actual=confirmed_net(direction,ex,symbol,chain,pool,bid,ask,extra,exchange_obj,pair)
@@ -816,7 +904,7 @@ def main() -> None:
     candidates=[]; diag={"symbols":len(symbols),"dex_queries_planned":len(todo),"dex_results_processed":processed,
         "dex_lookup_failures":lookup_failed,"dex_unprocessed":deferred,"pools":0,"pool_filter_rejected":0,
         "ambiguous_rejected":0,"checked":0,"depth_rejected":0,"identity_rejected":0,
-        "spread_rejected":0,"network_rejected":0,"candidates":0,"kyber_quote_cap":WALLET_MAX,"quote_confirmed":0}
+        "spread_rejected":0,"network_rejected":0,"candidates":0,"quote_cap":WALLET_MAX,"quote_confirmed":0}
     cool={str(k):num(v) for k,v in state["cool"].items()}
     depth_cache={}
     for symbol in symbols:
