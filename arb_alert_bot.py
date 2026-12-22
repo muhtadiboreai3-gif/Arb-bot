@@ -216,33 +216,48 @@ def spot_symbols(exchange: Any) -> list[str]:
     return symbols
 
 
+def retryable_cex_error(exc: Exception) -> bool:
+    return type(exc).__name__ in {
+        "DDoSProtection", "ExchangeNotAvailable", "NetworkError", "OnMaintenance",
+        "RateLimitExceeded", "RequestTimeout",
+    }
+
+
+def retry_exchange_call(call, exchange_id: str, operation: str):
+    for attempt in range(3):
+        try: return call()
+        except Exception as exc:
+            if attempt >= 2 or not retryable_cex_error(exc): raise
+            delay = 2 ** (attempt + 1)
+            print(f"{exchange_id} {operation} retry {attempt + 1}/2 after {type(exc).__name__}", file=sys.stderr)
+            time.sleep(delay)
+
+
 def get_tickers(exchange: Any, symbols: list[str]) -> dict:
     if cap(exchange, "fetchTickers"):
-        try:
-            found = {}
-            for offset in range(0, len(symbols), 100):
-                found.update(exchange.fetch_tickers(symbols[offset:offset+100]) or {})
-            return found
-        except TypeError:
-            try: return exchange.fetch_tickers() or {}
-            except Exception as exc: print(f"{exchange.id} bulk ticker failed ({type(exc).__name__})", file=sys.stderr)
-        except Exception as exc:
-            print(f"{exchange.id} bulk ticker failed ({type(exc).__name__})", file=sys.stderr)
+        found = {}
+        for offset in range(0, len(symbols), 100):
             try:
-                found = exchange.fetch_tickers()
-                if isinstance(found, dict) and found: return found
-            except Exception: pass
+                batch = retry_exchange_call(lambda: exchange.fetch_tickers(symbols[offset:offset+100]), exchange.id, "bulk ticker")
+                if isinstance(batch, dict): found.update(batch)
+            except TypeError:
+                try: return exchange.fetch_tickers() or found
+                except Exception as exc: print(f"{exchange.id} bulk ticker failed ({type(exc).__name__})", file=sys.stderr)
+                break
+            except Exception as exc:
+                print(f"{exchange.id} bulk ticker batch failed ({type(exc).__name__})", file=sys.stderr)
+        return found
     found = {}
     if cap(exchange, "fetchTicker"):
         for pair in symbols[:MAX_MARKETS_PER_EXCHANGE]:
-            try: found[pair] = exchange.fetch_ticker(pair)
+            try: found[pair] = retry_exchange_call(lambda: exchange.fetch_ticker(pair), exchange.id, "ticker")
             except Exception as exc: print(f"{exchange.id} ticker skipped ({type(exc).__name__})", file=sys.stderr)
     return found
 
 
 def fetch_exchange(requested: str):
     eid, exchange = create_exchange(requested)
-    exchange.load_markets()
+    retry_exchange_call(exchange.load_markets, eid, "market load")
     symbols = spot_symbols(exchange)
     tickers = get_tickers(exchange, symbols) if symbols else {}
     result = {}
@@ -451,6 +466,10 @@ def contract_is_verified(chain: str, address: str, symbol: str) -> bool:
 
 # -------------------- DexScreener pool discovery --------------------
 def dex_pools(symbol: str) -> dict[str,dict]:
+    symbol = symbol.strip().upper()
+    if len(symbol) < 2:
+        print(f"DexScreener search skipped {symbol}: query is shorter than 2 characters")
+        return {}
     data = None
     for attempt in range(3):
         LIMITER_DEX.wait()
@@ -565,15 +584,23 @@ def save_state(state: dict) -> None:
     tmp.write_text(json.dumps(state,ensure_ascii=False),encoding="utf-8"); tmp.replace(STATE_FILE)
 
 
-def send_tickers(symbols: list[str]) -> None:
+def send_tickers(symbols: list[str]) -> bool:
     text="\n".join(symbols)  # Telegram alert payload is ticker-only, by user preference.
-    if not text: return
+    if not text: return False
     if not TG_TOKEN or not TG_CHAT:
-        print(text); return
+        print("Telegram credentials missing; ticker-only alerts follow:", file=sys.stderr)
+        print(text); return False
     try:
         response=requests.post(f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage",json={"chat_id":TG_CHAT,"text":text,"disable_web_page_preview":True},timeout=20)
-        if not response.ok: print(f"Telegram send failed: HTTP {response.status_code}",file=sys.stderr)
-    except Exception as exc: print(f"Telegram send failed ({type(exc).__name__})",file=sys.stderr)
+        if not response.ok:
+            print(f"Telegram send failed: HTTP {response.status_code}",file=sys.stderr); return False
+        body=response.json()
+        if not isinstance(body,dict) or body.get("ok") is not True:
+            print("Telegram send failed: API did not confirm delivery",file=sys.stderr); return False
+        print(f"Telegram accepted {len(symbols)} ticker-only alert(s)")
+        return True
+    except Exception as exc:
+        print(f"Telegram send failed ({type(exc).__name__})",file=sys.stderr); return False
 
 
 def verify_wallet(alerts: list[tuple]) -> list[tuple]:
@@ -629,6 +656,10 @@ def main() -> None:
     def search(symbol: str):
         if time.monotonic()-started_at>BUDGET_MIN*60:return symbol,None,False
         try:return symbol,dex_pools(symbol),True
+        except requests.HTTPError as exc:
+            status = getattr(getattr(exc, "response", None), "status_code", None)
+            detail = f"HTTP {status}" if status else "HTTPError"
+            print(f"DEX lookup skipped {symbol} ({detail})",file=sys.stderr); return symbol,None,True
         except Exception as exc:
             detail = str(exc) if isinstance(exc, RuntimeError) and str(exc).startswith("DexScreener ") else type(exc).__name__
             print(f"DEX lookup skipped {symbol} ({detail})",file=sys.stderr); return symbol,None,True
@@ -681,14 +712,17 @@ def main() -> None:
     for row in confirmed:
         if row[1] not in by_coin or row[0]>by_coin[row[1]][0]:by_coin[row[1]]=row
     final=sorted(by_coin.values(),key=lambda row:-row[0])[:MAX_ALERTS]
+    sent=0
     if final:
-        for row in final:state["cool"][row[1]]=now
-        send_tickers([row[1] for row in final])
+        tickers=[row[1] for row in final]
+        if send_tickers(tickers):
+            for row in final:state["cool"][row[1]]=now
+            sent=len(tickers)
     else:print("no verified high-net opportunities")
     if DIAG_EVERY_MIN>0 and now-num(state.get("last_diag",0))>=DIAG_EVERY_MIN*60-120:
         state["last_diag"]=now; print("diagnostic:",json.dumps(diag,ensure_ascii=False,sort_keys=True))
     state["cool"]={k:v for k,v in state["cool"].items() if now-num(v)<86400}
     state["nodex"]={k:v for k,v in state["nodex"].items() if now-num(v)<NEG_CACHE_H*3600}
-    save_state(state); print(f"done: {len(final)} ticker-only alerts")
+    save_state(state); print(f"done: {sent} ticker-only alerts")
 
 if __name__=="__main__":main()
