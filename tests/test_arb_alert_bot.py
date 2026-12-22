@@ -1,8 +1,9 @@
 import sys
 import unittest
+from pathlib import Path
 from unittest import mock
 
-sys.path.insert(0, "/workspace")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import arb_alert_bot as bot
 
 
@@ -72,6 +73,53 @@ class NetworkSafetyTests(unittest.TestCase):
         ):
             self.assertTrue(bot.contract_is_verified("bsc", self.expected, "ABC"))
             self.assertFalse(bot.contract_is_verified("bsc", self.expected, "OTHER"))
+
+
+class LiquidityVolumeTests(unittest.TestCase):
+    def test_zero_volume_cex_market_is_kept_for_orderbook_validation(self):
+        class FakeExchange:
+            id = "testcex"
+            has = {"fetchTickers": True}
+            markets = {
+                "ABC/USDT": {"base": "ABC", "quote": "USDT", "type": "spot", "spot": True}
+            }
+
+            def load_markets(self):
+                return self.markets
+
+            def fetch_tickers(self, symbols):
+                return {"ABC/USDT": {"bid": 1.0, "ask": 1.01, "last": 1.005, "quoteVolume": 0}}
+
+        exchange = FakeExchange()
+        with mock.patch.object(bot, "create_exchange", return_value=("testcex", exchange)):
+            _, _, markets = bot.fetch_exchange("testcex")
+        self.assertIn("ABC", markets)
+        self.assertEqual(markets["ABC"][2], 0.0)
+
+    def test_zero_liquidity_and_volume_do_not_remove_age_or_transaction_rules(self):
+        pool = {"liq": 0.01, "vol": 0, "txn": 100, "age_h": 24}
+        with mock.patch.multiple(
+            bot, MEME_MODE=False, MIN_LIQ=0, MIN_VOL=0, MIN_TXNS=100, MIN_AGE_H=24
+        ):
+            self.assertEqual(bot.pool_tier(pool), "normal")
+            self.assertIsNone(bot.pool_tier({**pool, "txn": 99}))
+            self.assertIsNone(bot.pool_tier({**pool, "age_h": 23}))
+
+    def test_meme_age_and_transaction_limits_are_preserved(self):
+        pool = {"liq": 0.01, "vol": 0, "txn": 200, "age_h": 72}
+        with mock.patch.multiple(
+            bot, MEME_MODE=True, MEME_MIN_LIQ=0, MEME_MIN_VOL=0,
+            MEME_MIN_TXNS=200, MEME_MIN_AGE_H=72, MIN_TXNS=201,
+        ):
+            self.assertEqual(bot.pool_tier(pool), "risky")
+            self.assertIsNone(bot.pool_tier({**pool, "txn": 199}))
+            self.assertIsNone(bot.pool_tier({**pool, "age_h": 71}))
+
+    def test_zero_or_thin_liquidity_still_fails_net_profit_estimate(self):
+        zero_depth = bot.estimate_net("dex2cex", "bingx", 1, 1.01, 1, 0, True, 0)
+        thin_depth = bot.estimate_net("dex2cex", "bingx", 1, 1.01, 1, 0.01, True, 0)
+        self.assertEqual(zero_depth, -100)
+        self.assertLess(thin_depth, 0)
 
 
 class TelegramTests(unittest.TestCase):

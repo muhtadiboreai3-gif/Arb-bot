@@ -65,15 +65,15 @@ jobs:
           GAS_ETHEREUM_MULT: ${{ vars.GAS_ETHEREUM_MULT }}
           MIN_NET_PCT: ${{ vars.MIN_NET_PCT }}
           MAX_SPREAD_PCT: ${{ vars.MAX_SPREAD_PCT }}
-          MIN_LIQUIDITY_USD: ${{ vars.MIN_LIQUIDITY_USD }}
-          MIN_DEX_VOLUME_24H: ${{ vars.MIN_DEX_VOLUME_24H }}
-          MIN_CEX_VOLUME_24H: ${{ vars.MIN_CEX_VOLUME_24H }}
+          MIN_LIQUIDITY_USD: "0"
+          MIN_DEX_VOLUME_24H: "0"
+          MIN_CEX_VOLUME_24H: "0"
           MIN_TXNS_24H: ${{ vars.MIN_TXNS_24H }}
           MIN_AGE_HOURS: ${{ vars.MIN_AGE_HOURS }}
           BLOCKLIST: ${{ vars.BLOCKLIST }}
           MEME_MODE: "1"
-          MEME_MIN_LIQ_USD: "20000"
-          MEME_MIN_VOL_USD: "15000"
+          MEME_MIN_LIQ_USD: "0"
+          MEME_MIN_VOL_USD: "0"
           MEME_MIN_NET_PCT: "8"
           MEME_MIN_AGE_H: "72"
           MEME_MIN_TXNS: "200"

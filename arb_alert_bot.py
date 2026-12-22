@@ -69,11 +69,11 @@ FEES = {x: envf(f"{x.upper()}_FEE_PCT", DEFAULT_CEX_FEE) for x in EXCHANGES}
 DEX_FEE, SLIPPAGE = envf("DEX_FEE_PCT", .25), envf("SLIPPAGE_PCT", .5)
 EXTRA_COST, ETH_GAS_MULT = envf("EXTRA_COST_USDT", .5), envf("GAS_ETHEREUM_MULT", 6)
 MIN_NET, MAX_SPREAD = envf("MIN_NET_PCT", 5), envf("MAX_SPREAD_PCT", 30)
-MIN_LIQ, MIN_VOL = envf("MIN_LIQUIDITY_USD", 20000), envf("MIN_DEX_VOLUME_24H", 10000)
-MIN_CEX_VOL, MIN_TXNS = envf("MIN_CEX_VOLUME_24H", 50000), int(envf("MIN_TXNS_24H", 100))
+MIN_LIQ, MIN_VOL = envf("MIN_LIQUIDITY_USD", 0), envf("MIN_DEX_VOLUME_24H", 0)
+MIN_CEX_VOL, MIN_TXNS = envf("MIN_CEX_VOLUME_24H", 0), int(envf("MIN_TXNS_24H", 100))
 MIN_AGE_H = envf("MIN_AGE_HOURS", 24)
 MEME_MODE = env("MEME_MODE", "0") == "1"
-MEME_MIN_LIQ, MEME_MIN_VOL = envf("MEME_MIN_LIQ_USD", 20000), envf("MEME_MIN_VOL_USD", 15000)
+MEME_MIN_LIQ, MEME_MIN_VOL = envf("MEME_MIN_LIQ_USD", 0), envf("MEME_MIN_VOL_USD", 0)
 MEME_MIN_NET, MEME_MIN_AGE_H = envf("MEME_MIN_NET_PCT", 8), envf("MEME_MIN_AGE_H", 72)
 MEME_MIN_TXNS, MEME_SLIPPAGE = int(envf("MEME_MIN_TXNS", 200)), envf("MEME_EXTRA_SLIPPAGE_PCT", 2)
 # Kyber route confirmation is separate from CEX deposit/withdraw network confirmation.
@@ -270,8 +270,8 @@ def fetch_exchange(requested: str):
         bid, ask, last = num(ticker.get("bid")), num(ticker.get("ask")), num(ticker.get("last"))
         volume = num(ticker.get("quoteVolume"))
         if volume <= 0 and num(ticker.get("baseVolume")) > 0 and last > 0: volume = num(ticker.get("baseVolume")) * last
-        if not base or bid <= 0 or ask <= 0 or ask < bid or volume <= 0: continue
-        if volume > result.get(base, (0,0,0,True,""))[2]: result[base] = (bid, ask, volume, True, pair)
+        if not base or bid <= 0 or ask <= 0 or ask < bid: continue
+        if base not in result or volume > result[base][2]: result[base] = (bid, ask, volume, True, pair)
     return eid, exchange, result
 
 
@@ -512,8 +512,8 @@ def dex_pools(symbol: str) -> dict[str,dict]:
 
 
 def pool_tier(pool: dict) -> str | None:
-    if pool["liq"]>=MIN_LIQ and pool["vol"]>=MIN_VOL and pool["txn"]>=MIN_TXNS and pool["age_h"]>=MIN_AGE_H: return "normal"
     if MEME_MODE and pool["liq"]>=MEME_MIN_LIQ and pool["vol"]>=MEME_MIN_VOL and pool["txn"]>=MEME_MIN_TXNS and pool["age_h"]>=MEME_MIN_AGE_H: return "risky"
+    if pool["liq"]>=MIN_LIQ and pool["vol"]>=MIN_VOL and pool["txn"]>=MIN_TXNS and pool["age_h"]>=MIN_AGE_H: return "normal"
     return None
 
 
