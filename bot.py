@@ -74,6 +74,21 @@ MOVER_MIN_VOL = envf("MOVER_MIN_VOLUME_24H", 0)       # 0 = every coin
 DIGEST_EVERY_MIN = envf("DIGEST_EVERY_MIN", 60)       # 0 = off
 DIGEST_TOP = int(envf("DIGEST_TOP", 10))
 HIST_MIN = 65
+
+# wallet-style swap quotes (aggregator route, like the swap screen inside a crypto wallet)
+WALLET_CONFIRM = env("WALLET_CONFIRM", "1") == "1"
+WALLET_MAX = int(envf("WALLET_MAX_CHECKS", 25))
+
+# extra search types: exchange<->exchange (BingX vs LBank) and DEX<->DEX
+CC_ENABLED = env("CC_ENABLED", "1") == "1"
+CC_ONLY_NO_DEX = env("CC_ONLY_NO_DEX", "0") == "1"   # 1 = only coins that have no DEX pool
+DD_ENABLED = env("DD_ENABLED", "1") == "1"
+DD_COST = envf("DD_COST_USDT", 0.4)                   # gas for two swaps on one chain
+BRIDGE_COST = envf("BRIDGE_COST_USDT", 1.5)           # extra when the two legs are on different chains
+DD_CROSS_ANY = env("DD_CROSS_ANY", "0") == "1"        # also compare same symbol with different contracts
+DD_DISCOVERY = env("DD_DISCOVERY", "1") == "1"        # also scan DexScreener boosted/new tokens
+MAX_EXTRA_ALERTS = int(envf("MAX_EXTRA_ALERTS", 12))
+DD = {}   # dsym -> compact list of DEX pools (filled by dex_pools)
 DIAG_EVERY_MIN = envf("DIAG_EVERY_MIN", 60)           # scan report cadence, 0 = off
 
 # new-listing detection: instant DEX lookup when a coin first appears on the exchange
@@ -158,6 +173,14 @@ def net_to_chain(name):
         return "base"
     if "erc20" in n or "ethereum" in n:
         return "ethereum"
+    if "trc20" in n or "tron" in n:
+        return "tron"
+    if "solana" in n or re.search(r"\bsol\b", n):
+        return "solana"
+    if re.search(r"\bton\b", n):
+        return "ton"
+    if re.search(r"\b(sui|aptos|near)\b", n):
+        return re.search(r"\b(sui|aptos|near)\b", n).group(1)
     return None
 
 
@@ -322,7 +345,7 @@ def dex_pools(dsym):
         break
     if data is None:
         raise RuntimeError("rate limited")
-    by_chain = {}
+    by_chain, ddl = {}, []
     for p in data.get("pairs") or []:
         chain = p.get("chainId")
         if chain not in CHAINS:
@@ -330,6 +353,9 @@ def dex_pools(dsym):
         bt = p.get("baseToken") or {}
         if (bt.get("symbol") or "").upper() != dsym:
             continue
+        rr = dd_rec(p)
+        if rr:
+            ddl.append(rr)
         price = f(p.get("priceUsd"))
         liq = f((p.get("liquidity") or {}).get("usd"))
         if price <= 0 or liq <= 0:
@@ -346,6 +372,7 @@ def dex_pools(dsym):
         cur = toks.get(rec["addr"])
         if cur is None or liq > cur["liq"]:
             toks[rec["addr"]] = rec
+    DD[dsym] = ddl
     out = {}
     for chain, toks in by_chain.items():
         ranked = sorted(toks.values(), key=lambda r: -r["liq"])
@@ -529,6 +556,307 @@ def movers(books, cache, state, now):
             send("\n".join(msg))
 
 
+
+def dd_rec(p):
+    chain = p.get("chainId")
+    bt = p.get("baseToken") or {}
+    price = f(p.get("priceUsd"))
+    liq = f((p.get("liquidity") or {}).get("usd"))
+    if chain not in CHAINS or price <= 0 or liq <= 0 or not bt.get("address"):
+        return None
+    return {"chain": chain, "addr": bt["address"], "sym": (bt.get("symbol") or "").upper(),
+            "dex": p.get("dexId"), "pair": p.get("pairAddress"), "price": price, "liq": liq,
+            "vol": f((p.get("volume") or {}).get("h24")), "url": p.get("url"),
+            "quote": (p.get("quoteToken") or {}).get("symbol")}
+
+
+def dd_net(lo, hi, cost):
+    s_lo = SLIPPAGE / 100 + 2 * TRADE_SIZE / lo["liq"]
+    s_hi = SLIPPAGE / 100 + 2 * TRADE_SIZE / hi["liq"]
+    buy = lo["price"] * (1 + s_lo) * (1 + DEX_FEE / 100)
+    sell = hi["price"] * (1 - s_hi) * (1 - DEX_FEE / 100)
+    return (sell / buy - 1) * 100 - cost / TRADE_SIZE * 100
+
+
+def best_pair(rs, cost):
+    best = None
+    for lo in rs:
+        for hi in rs:
+            if lo is hi or hi["price"] <= lo["price"] or lo.get("pair") == hi.get("pair"):
+                continue
+            n = dd_net(lo, hi, cost)
+            if best is None or n > best[0]:
+                best = (n, lo, hi)
+    return best
+
+
+def dd_opps(sym, recs):
+    """DEX<->DEX opportunities for one symbol. Only positive net is returned."""
+    out, groups = [], {}
+    for r in recs:
+        groups.setdefault((r["chain"], r["addr"].lower()), []).append(r)
+    # 1) same token, same chain, different pools (one chain, two swaps)
+    for (chain, addr), rs in groups.items():
+        rs = sorted(rs, key=lambda r: -r["liq"])[:6]
+        b = best_pair(rs, DD_COST)
+        if b and b[0] > 0:
+            out.append({"kind": "same", "sym": sym, "net": b[0], "lo": b[1], "hi": b[2]})
+    # 2) same contract address on two chains (needs a bridge)
+    by_addr = {}
+    for r in recs:
+        d = by_addr.setdefault(r["addr"].lower(), {})
+        if r["chain"] not in d or r["liq"] > d[r["chain"]]["liq"]:
+            d[r["chain"]] = r
+    for addr, d in by_addr.items():
+        if len(d) > 1:
+            b = best_pair(list(d.values()), DD_COST + BRIDGE_COST)
+            if b and b[0] > 0:
+                out.append({"kind": "cross", "sym": sym, "net": b[0], "lo": b[1], "hi": b[2]})
+    # 3) optional: same symbol, different contracts on different chains (identity unverified)
+    if DD_CROSS_ANY:
+        by_chain = {}
+        for r in recs:
+            if r["chain"] not in by_chain or r["liq"] > by_chain[r["chain"]]["liq"]:
+                by_chain[r["chain"]] = r
+        pools = [r for r in by_chain.values()]
+        b = best_pair(pools, DD_COST + BRIDGE_COST)
+        if b and b[0] > 0 and b[1]["addr"].lower() != b[2]["addr"].lower():
+            out.append({"kind": "cross_any", "sym": sym, "net": b[0], "lo": b[1], "hi": b[2]})
+    return out
+
+
+def discover_dd():
+    """DexScreener boosted / newest tokens, so DEX<->DEX also covers coins that are not on the exchanges."""
+    found = {}
+    try:
+        items = []
+        for url in ("https://api.dexscreener.com/token-boosts/top/v1",
+                    "https://api.dexscreener.com/token-boosts/latest/v1",
+                    "https://api.dexscreener.com/token-profiles/latest/v1"):
+            LIMITER.wait()
+            data = get(url)
+            items += data if isinstance(data, list) else []
+        by_chain = {}
+        for it in items:
+            if it.get("chainId") in CHAINS and it.get("tokenAddress"):
+                by_chain.setdefault(it["chainId"], set()).add(it["tokenAddress"])
+        for ch, addrs in by_chain.items():
+            addrs = sorted(addrs)[:120]
+            for i in range(0, len(addrs), 30):
+                LIMITER.wait()
+                pairs = get(f"https://api.dexscreener.com/tokens/v1/{ch}/{','.join(addrs[i:i + 30])}")
+                for p in pairs if isinstance(pairs, list) else []:
+                    r = dd_rec(p)
+                    if r and r["sym"]:
+                        found.setdefault(r["sym"], []).append(r)
+    except Exception as e:
+        print("dd discovery failed:", e, file=sys.stderr)
+    print(f"dd discovery: {len(found)} symbols")
+    return found
+
+
+def cc_opps(books, cache, state, now):
+    """Exchange<->exchange (e.g. BingX vs LBank): buy at the lower ask, sell at the higher bid."""
+    out = []
+    for A in books:
+        for B in books:
+            if A == B:
+                continue
+            for sym in set(books[A]) & set(books[B]):
+                if sym in BLOCKLIST:
+                    continue
+                bidA, askA, volA, exA = books[A][sym]
+                bidB, askB, volB, exB = books[B][sym]
+                if askA <= 0 or bidB <= 0:
+                    continue
+                dsym = split_multiplier(sym)[0]
+                no_dex = not cache.get(dsym)
+                if CC_ONLY_NO_DEX and not no_dex:
+                    continue
+                gross = (bidB * (1 - FEES.get(B, 0.1) / 100) / (askA * (1 + FEES.get(A, 0.1) / 100)) - 1) * 100
+                if gross - EXTRA_COST / TRADE_SIZE * 100 <= 0:
+                    continue
+                nA, nB = get_networks(A, sym), get_networks(B, sym)
+                mid, best = (bidA + askA) / 2, None
+                if nA and nB:
+                    for ch, a in nA.items():
+                        b = nB.get(ch)
+                        if not b or a["wd"] is False or b["dep"] is False:
+                            continue
+                        fee_usd = a["fee"] * mid
+                        if best is None or fee_usd < best[1]:
+                            best = (ch, fee_usd)
+                if best:
+                    status = f"✅ شبكة مشتركة: {chain_name(best[0])} (رسوم سحب ~{best[1]:.2f}$)"
+                    extra = best[1]
+                elif nA and nB:
+                    status = "لم أجد شبكة مشتركة بين المعروفة؛ تحقق يدوياً"
+                    extra = EXTRA_COST
+                else:
+                    status = "الشبكة غير مؤكدة؛ تحقق من شبكة مشتركة للإيداع والسحب"
+                    extra = EXTRA_COST
+                net = gross - extra / TRADE_SIZE * 100
+                if net <= 0:
+                    continue
+                key = f"cc:{A}:{B}:{sym}"
+                if now - state["cool"].get(key, 0) < COOLDOWN_MIN * 60:
+                    continue
+                state["cool"][key] = now
+                out.append({"net": net, "sym": sym, "A": A, "B": B, "askA": askA, "bidB": bidB,
+                            "volA": volA, "volB": volB, "exact": exA and exB, "status": status,
+                            "no_dex": no_dex, "gap": (bidB / askA - 1) * 100})
+    out.sort(key=lambda o: -o["net"])
+    return out
+
+
+def dd_all_opps(dsyms, state, now):
+    found = []
+    sources = [(d, DD.get(d)) for d in dsyms if DD.get(d)]
+    if DD_DISCOVERY:
+        sources += list(discover_dd().items())
+    seen = set()
+    for sym, recs in sources:
+        for o in dd_opps(sym, recs):
+            key = f"dd:{o['kind']}:{sym}:{o['lo']['chain']}:{o['hi']['chain']}:{o['lo']['pair']}:{o['hi']['pair']}"
+            if key in seen:
+                continue
+            seen.add(key)
+            if now - state["cool"].get(key, 0) < COOLDOWN_MIN * 60:
+                continue
+            state["cool"][key] = now
+            found.append(o)
+    found.sort(key=lambda o: -o["net"])
+    return found
+
+
+def format_cc(i, o):
+    A, B = EX_NAMES.get(o["A"], o["A"]), EX_NAMES.get(o["B"], o["B"])
+    lines = [f"{i}) {o['sym']} | {A} ← {B}",
+             f"اشتر في {A} بسعر {o['askA']} ← بع في {B} بسعر {o['bidB']}",
+             f"صافي {o['net']:+.2f}% (نحو {o['net'] * TRADE_SIZE / 100:.2f}$ على {TRADE_SIZE:g}$) | فرق إجمالي {o['gap']:.1f}%",
+             f"حجم 24س: {A} ${o['volA']:,.0f} | {B} ${o['volB']:,.0f}",
+             o["status"]]
+    flags = []
+    if o["no_dex"]:
+        flags.append("ليست على DEX المفعّلة")
+    if o["gap"] > BIG_GAP_WARN:
+        flags.append("⚠️ فرق كبير جداً (قد يكون أصلاً مختلفاً بنفس الرمز)")
+    if not o["exact"]:
+        flags.append("⚠️ سعر تقريبي في إحدى المنصتين")
+    if flags:
+        lines.append(" | ".join(flags))
+    return "\n".join(lines)
+
+
+def format_dd(i, o):
+    lo, hi = o["lo"], o["hi"]
+    gap = (hi["price"] / lo["price"] - 1) * 100
+    head = {"same": f"نفس الشبكة {chain_name(lo['chain'])}",
+            "cross": f"عبر شبكتين: {chain_name(lo['chain'])} ← {chain_name(hi['chain'])} (جسر)",
+            "cross_any": f"عبر شبكتين: {chain_name(lo['chain'])} ← {chain_name(hi['chain'])} (عقود مختلفة)"}[o["kind"]]
+    lines = [f"{i}) {o['sym']} | {head}",
+             f"اشتر من {lo['dex']}/{chain_name(lo['chain'])}: {lo['price']:.8g} (سيولة ${lo['liq']:,.0f})",
+             f"بع في {hi['dex']}/{chain_name(hi['chain'])}: {hi['price']:.8g} (سيولة ${hi['liq']:,.0f})",
+             f"صافي {o['net']:+.2f}% (نحو {o['net'] * TRADE_SIZE / 100:.2f}$ على {TRADE_SIZE:g}$) | فرق إجمالي {gap:.1f}%",
+             f"العقد: {lo['addr']}",
+             lo["url"] or "", hi["url"] or ""]
+    flags = []
+    if min(lo["liq"], hi["liq"]) < THIN_LIQ:
+        flags.append("⚠️ سيولة ضعيفة")
+    if o["kind"] != "same":
+        flags.append("يتطلب جسراً (دقائق وقد يتغير السعر)")
+    if o["kind"] == "cross_any":
+        flags.append("⚠️ الأصل غير مؤكد")
+    if gap > BIG_GAP_WARN:
+        flags.append("⚠️ فرق كبير جداً")
+    if flags:
+        lines.append(" | ".join(flags))
+    return "\n".join(lines)
+
+
+def send_list(title, blocks):
+    if blocks:
+        send_chunks(title + "\n\n" + "\n\n".join(blocks))
+
+
+
+# ---------- wallet swap quotes (aggregator routes, same engines wallets use) ----------
+STABLE = {  # chain -> (USDT/USDC address, decimals)
+    "bsc": ("0x55d398326f99059fF775485246999027B3197955", 18),
+    "base": ("0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", 6),
+    "polygon": ("0xc2132D05D31c914a87C6611C10748AEb04B58e8F", 6),
+    "arbitrum": ("0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9", 6),
+    "optimism": ("0x94b008aA00579c1307B0EF2c499aD98a8ce58e58", 6),
+    "avalanche": ("0x9702230A8Ea53601f5cD2dc00fDBc13d4dF4A8c7", 6),
+    "zksync": ("0x493257fD37EDB34451f62EDf8D2a0C418852bA4C", 6),
+}
+RPC = {
+    "bsc": "https://bsc-dataseed.binance.org", "base": "https://mainnet.base.org",
+    "polygon": "https://polygon-rpc.com", "arbitrum": "https://arb1.arbitrum.io/rpc",
+    "optimism": "https://mainnet.optimism.io", "avalanche": "https://api.avax.network/ext/bc/C/rpc",
+    "zksync": "https://mainnet.era.zksync.io",
+}
+DEC_CACHE = {}
+
+
+def token_decimals(chain, addr):
+    key = (chain, addr.lower())
+    if key not in DEC_CACHE:
+        r = requests.post(RPC[chain], timeout=15, json={"jsonrpc": "2.0", "id": 1, "method": "eth_call",
+                          "params": [{"to": addr, "data": "0x313ce567"}, "latest"]})
+        DEC_CACHE[key] = int(r.json()["result"], 16)
+    return DEC_CACHE[key]
+
+
+def kyber_out(chain, token_in, token_out, amount_raw):
+    r = requests.get(f"https://aggregator-api.kyberswap.com/{chain}/api/v1/routes", timeout=20,
+                     params={"tokenIn": token_in, "tokenOut": token_out, "amountIn": str(int(amount_raw))},
+                     headers={"x-client-id": "arb-alert", "User-Agent": "Mozilla/5.0"})
+    r.raise_for_status()
+    return int(r.json()["data"]["routeSummary"]["amountOut"])
+
+
+def wallet_net(direction, ex, sym, chain, pool, bid, ask, extra_usd):
+    """Net % using a real swap quote for TRADE_SIZE (price impact + route fees included)."""
+    if chain not in STABLE:
+        raise ValueError("chain not supported for quotes")
+    st_addr, st_dec = STABLE[chain]
+    tok = pool["addr"]
+    tdec = token_decimals(chain, tok)
+    mult = split_multiplier(sym)[1]
+    fee = FEES.get(ex, 0.1) / 100
+    if direction == "dex2cex":
+        out_tok = kyber_out(chain, st_addr, tok, TRADE_SIZE * 10 ** st_dec) / 10 ** tdec
+        usd = out_tok / mult * bid * (1 - fee)
+    else:
+        tokens_cex = TRADE_SIZE / ask * (1 - fee)
+        usd = kyber_out(chain, tok, st_addr, tokens_cex * mult * 10 ** tdec) / 10 ** st_dec
+    return (usd / TRADE_SIZE - 1) * 100 - extra_usd / TRADE_SIZE * 100
+
+
+def wallet_confirm(alerts):
+    out, checked = [], 0
+    for a in alerts:
+        net, sym, ex, chain, direction, bid, ask, exact, dex_price, pool, risky, v = a
+        if checked >= WALLET_MAX or chain not in STABLE:
+            out.append(a)
+            continue
+        checked += 1
+        extra = EXTRA_COST + (v["fee_usd"] if direction == "cex2dex" else 0)
+        try:
+            wn = wallet_net(direction, ex, sym, chain, pool, bid, ask, extra)
+        except Exception as e:
+            print("wallet quote failed", sym, chain, e, file=sys.stderr)
+            v["wallet"] = "لم أتمكن من تأكيدها بعرض سعر المحفظة"
+            out.append(a)
+            continue
+        if wn <= 0:
+            continue  # the real swap route kills the opportunity
+        v["wallet"] = f"✅ مؤكدة بعرض سعر المحفظة (KyberSwap): صافي {wn:+.2f}%"
+        out.append((wn,) + tuple(a[1:]))
+    return out
+
+
 def diag_report(diag, near, wide, state, now):
     print("diag:", json.dumps(diag))
     if DIAG_EVERY_MIN <= 0 or now - state.get("last_diag", 0) < DIAG_EVERY_MIN * 60 - 120:
@@ -544,6 +872,7 @@ def diag_report(diag, near, wide, state, now):
         f"قُورنت بسعر المنصة: {diag['evaluated']}",
         f"فروق فوق الحد ({MAX_SPREAD:g}%) استُبعدت: {diag['too_wide']}",
         f"تجاوزت حد الربح ({MIN_NET:g}%): {diag['above_thr']} | رُفضت بسبب الشبكة: {diag['no_network']}",
+        f"فرص بين المنصتين: {diag.get('cc', 0)} | فرص بين منصات DEX: {diag.get('dd', 0)}",
     ]
     near.sort(key=lambda r: -r[0])
     if near:
@@ -678,6 +1007,9 @@ def main():
                     alerts.append((net, sym, ex, chain, direction, bid, ask, exact, dex_price, pool, risky, v))
 
     alerts.sort(key=lambda a: -a[0])
+    if WALLET_CONFIRM:
+        alerts = wallet_confirm(alerts)
+        alerts.sort(key=lambda a: -a[0])
     blocks = []
     for i, (net, sym, ex, chain, direction, bid, ask, exact, dex_price, pool, risky, v) in enumerate(alerts[:MAX_ALERTS], 1):
         exn, chn = EX_NAMES.get(ex, ex), chain_name(chain)
@@ -702,6 +1034,8 @@ def main():
             flags.append("⚠️ فرق كبير جداً (غالباً أصل مختلف)")
         if pool["ambiguous"]:
             flags.append("⚠️ أكثر من عقد بنفس الرمز")
+        if v.get("wallet"):
+            flags.append(v["wallet"])
         if v["status"] == "confirmed":
             flags.append(f"✅ الشبكة مؤكدة ({need})")
             if v["fee_usd"]:
@@ -722,6 +1056,16 @@ def main():
         if msg.strip():
             send(msg)
 
+    if CC_ENABLED and len(books) > 1:
+        cc = cc_opps(books, cache, state, now)
+        diag["cc"] = len(cc)
+        send_list("🔁 فرص بين المنصتين (مرتبة بصافي الربح؛ تحقق من الشبكة قبل أي تنفيذ)",
+                  [format_cc(i, o) for i, o in enumerate(cc[:MAX_EXTRA_ALERTS], 1)])
+    if DD_ENABLED:
+        dd = dd_all_opps(dsyms, state, now)
+        diag["dd"] = len(dd)
+        send_list("🔄 فرص بين منصات DEX (مرتبة بصافي الربح؛ تحقق من العقد والسيولة)",
+                  [format_dd(i, o) for i, o in enumerate(dd[:MAX_EXTRA_ALERTS], 1)])
     new_listings(books, state, now)
     movers(books, cache, state, now)
     diag_report(diag, near, wide, state, now)
@@ -733,5 +1077,156 @@ def main():
     print(f"Done. Alerts sent: {min(len(alerts), MAX_ALERTS)}")
 
 
+# ---------- on-demand check mode: ask the bot about any coin ----------
+CHECK_STATE_FILE = "check_state.json"
+STOP = {"DEX", "CEX", "USDT", "BINGX", "LBANK", "BSC", "API", "OK", "THE", "AND", "FOR"}
+CHECK_MAX_POOLS = int(envf("CHECK_MAX_POOLS", 3))
+HELP = ("أرسل لي رمز عملة أو أعد توجيه تنبيه من البوت، وسأفحصها فوراً في BingX وLBank وDEX.\n"
+        "أمثلة: /check PEPE   أو   /check ZK BONK\n"
+        "يصلك الرد خلال دقائق قليلة (الفحص يعمل كل 5 دقائق تقريباً).")
+
+
+def send_chunks(text, limit=3600):
+    msg = ""
+    for part in text.split("\n\n"):
+        if len(msg) + len(part) > limit and msg:
+            send(msg)
+            msg = ""
+        msg += part + "\n\n"
+    if msg.strip():
+        send(msg)
+
+
+def extract_symbols(text, known):
+    t = (text or "").strip()
+    if t.lower().startswith("/check"):
+        toks = [x.upper() for x in re.findall(r"[A-Za-z0-9]+", t[6:])]
+    else:
+        toks = re.findall(r"\b[A-Z0-9]{2,15}\b", t)
+    out = []
+    for x in toks:
+        if x not in STOP and x in known and x not in out:
+            out.append(x)
+    return out[:8]
+
+
+def check_report(sym, books):
+    dsym, mult = split_multiplier(sym)
+    cex = {ex: bk[sym] for ex, bk in books.items() if sym in bk}
+    lines = [f"🔍 فحص {sym}"]
+    for ex, (bid, ask, vol, exact) in cex.items():
+        chg = CHG.get(ex, {}).get(sym)
+        lines.append(f"{EX_NAMES.get(ex, ex)}: bid {bid} / ask {ask} | حجم 24س ${vol:,.0f}"
+                     + (f" | 24س {chg:+.1f}%" if chg else "") + ("" if exact else " (سعر تقريبي)"))
+    try:
+        pools = dex_pools(dsym)
+    except Exception as e:
+        return "\n".join(lines + [f"تعذر البحث في DexScreener: {e}"])
+    if not pools:
+        return "\n".join(lines + ["لا توجد بركة لها على الشبكات المفعّلة."])
+    best_gain = None
+    for chain, p in sorted(pools.items(), key=lambda cp: -cp[1]["liq"])[:CHECK_MAX_POOLS]:
+        dp = p["price"] * mult
+        lines.append("")
+        lines.append(f"{chain_name(chain)} ({p['dex']}): {dp:.8g} | سيولة ${p['liq']:,.0f} | حجم ${p['vol']:,.0f} | عمر البركة {p['age_h']:.0f} ساعة")
+        lines.append(f"العقد: {p['addr']}")
+        lines.append(p["url"] or "")
+        if p["ambiguous"]:
+            lines.append("⚠️ يوجد أكثر من عقد بنفس الرمز على هذه الشبكة")
+        if p["liq"] < THIN_LIQ:
+            lines.append("⚠️ سيولة ضعيفة")
+        for ex, (bid, ask, vol, exact) in cex.items():
+            exn, mid = EX_NAMES.get(ex, ex), (bid + ask) / 2
+            gap = (dp / mid - 1) * 100
+            risky = p["liq"] < THIN_LIQ
+            nets_by_dir = {d: net_pct(d, ex, bid, ask, dp, p["liq"], risky, EXTRA_COST) for d in ("dex2cex", "cex2dex")}
+            d_best = max(nets_by_dir, key=nets_by_dir.get)
+            label = f"اشتر DEX ← بع {exn}" if d_best == "dex2cex" else f"اشتر {exn} ← بع DEX"
+            nets = get_networks(ex, sym)
+            if nets is None:
+                status = "الشبكة غير مؤكدة (لا بيانات)"
+            elif chain not in nets:
+                status = f"❌ {chain_name(chain)} غير مدعومة في {exn}؛ المتاح: " + ("، ".join(chain_name(c) for c in nets) or "لا شيء")
+            else:
+                n, parts = nets[chain], ["✅ الشبكة مدعومة"]
+                if n["dep"] is False:
+                    parts.append("الإيداع مغلق ❌")
+                if n["wd"] is False:
+                    parts.append("السحب مغلق ❌")
+                if n["fee"]:
+                    parts.append(f"رسوم السحب {n['fee']:g} {sym} (~{n['fee'] * mid:.2f}$)")
+                if n.get("contract"):
+                    parts.append("العقد مطابق ✅" if n["contract"].lower() == (p["addr"] or "").lower() else "العقد مختلف ❌")
+                status = " | ".join(parts)
+            lines.append(f"  {exn}: فرق {gap:+.1f}% | {label}: صافي {nets_by_dir[d_best]:+.2f}% | {status}")
+            if best_gain is None or nets_by_dir[d_best] > best_gain:
+                best_gain = nets_by_dir[d_best]
+    for o in dd_opps(sym, DD.get(dsym, []))[:3]:
+        lines.append("")
+        lines.append("🔄 DEX↔DEX:\n" + format_dd(1, o))
+    if len(cex) > 1:
+        st = {"cool": {}}
+        for o in cc_opps({ex: {sym: v} for ex, v in cex.items()}, {dsym: pools}, st, time.time()):
+            lines.append("")
+            lines.append("🔁 بين المنصتين:\n" + format_cc(1, o))
+    lines.append("")
+    lines.append("الخلاصة: " + ("لا توجد فرصة بعد التكاليف." if (best_gain or 0) <= 0
+                                else f"أفضل صافي تقديري {best_gain:+.2f}% (قبل رسوم السحب إن وجدت)؛ تحقق من الشبكة والعقد قبل أي قرار."))
+    return "\n".join(lines)
+
+
+def check_mode():
+    state = load_json(CHECK_STATE_FILE, {})
+    global BINGX_NETS
+    books = {}
+    for ex in EXCHANGES:
+        fn = FETCHERS.get(ex)
+        if fn:
+            try:
+                books[ex] = fn()
+            except Exception as e:
+                print(f"{ex} fetch failed: {e}", file=sys.stderr)
+    if not books:
+        sys.exit(1)
+    if "bingx" in books:
+        BINGX_NETS = bingx_networks()
+    known = set().union(*[set(bk) for bk in books.values()])
+    now = time.time()
+
+    manual = env("CHECK_SYMBOLS", "")
+    if manual:
+        toks = [x.upper() for x in re.findall(r"[A-Za-z0-9]+", manual)]
+        for sym in toks[:8]:
+            send_chunks(check_report(sym, books) if sym in known else f"{sym}: غير موجودة في BingX أو LBank (أزواج USDT).")
+
+    if TG_TOKEN and TG_CHAT:
+        try:
+            r = requests.get(f"https://api.telegram.org/bot{TG_TOKEN}/getUpdates",
+                             params={"offset": state.get("tg_offset", 0), "timeout": 0}, timeout=20)
+            updates = r.json().get("result", []) if r.ok else []
+        except Exception as e:
+            print("getUpdates failed:", e, file=sys.stderr)
+            updates = []
+        for u in updates:
+            state["tg_offset"] = u["update_id"] + 1
+            m = u.get("message") or {}
+            if str((m.get("chat") or {}).get("id")) != str(TG_CHAT):
+                continue
+            if now - m.get("date", 0) > 1800:
+                continue
+            text = m.get("text") or m.get("caption") or ""
+            if text.strip().lower() in ("/start", "/help"):
+                send(HELP)
+                continue
+            syms = extract_symbols(text, known)
+            if syms:
+                for sym in syms:
+                    send_chunks(check_report(sym, books))
+            elif text.strip().lower().startswith("/check"):
+                send("لم أجد هذه العملة بين أزواج USDT في BingX أو LBank.")
+    with open(CHECK_STATE_FILE, "w") as fh:
+        json.dump(state, fh)
+
+
 if __name__ == "__main__":
-    main()
+    check_mode() if "--check" in sys.argv else main()
