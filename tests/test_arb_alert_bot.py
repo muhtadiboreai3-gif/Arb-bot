@@ -31,7 +31,36 @@ class ExchangeRetryTests(unittest.TestCase):
             result = bot.retry_exchange_call(request, "testcex", "ticker")
         self.assertEqual(result, {"ok": True})
         self.assertEqual(len(calls), 2)
-        self.assertEqual(delays, [2])
+        self.assertEqual(delays, [10])
+
+    def test_geographical_restriction_is_not_retried(self):
+        class ExchangeNotAvailable(Exception):
+            pass
+        with mock.patch.object(bot.time, "sleep") as sleep:
+            with self.assertRaises(ExchangeNotAvailable):
+                bot.retry_exchange_call(lambda: (_ for _ in ()).throw(
+                    ExchangeNotAvailable("unavailable from a restricted location")
+                ), "binance", "market load")
+        sleep.assert_not_called()
+
+    def test_rate_limit_stops_further_ticker_batches(self):
+        class RateLimitExceeded(Exception):
+            pass
+        exchange = mock.Mock(id="bybit", has={"fetchTickers": True})
+        exchange.fetch_tickers.side_effect = RateLimitExceeded("rate limit")
+        with mock.patch.object(bot.time, "sleep"):
+            self.assertEqual(bot.get_tickers(exchange, [str(i) for i in range(301)]), {})
+        self.assertEqual(exchange.fetch_tickers.call_count, 2)
+
+    def test_long_retry_after_is_respected_without_early_retry(self):
+        response = mock.Mock(status_code=429, headers={"Retry-After": "60"})
+        error = bot.requests.HTTPError("limited", response=response)
+        request = mock.Mock(side_effect=error)
+        with mock.patch.object(bot.time, "sleep") as sleep:
+            with self.assertRaises(bot.requests.HTTPError):
+                bot.retry_exchange_call(request, "testcex", "ticker")
+        sleep.assert_not_called()
+        self.assertEqual(request.call_count, 1)
 
 
 class NetworkSafetyTests(unittest.TestCase):
@@ -96,30 +125,85 @@ class LiquidityVolumeTests(unittest.TestCase):
         self.assertIn("ABC", markets)
         self.assertEqual(markets["ABC"][2], 0.0)
 
-    def test_zero_liquidity_and_volume_do_not_remove_age_or_transaction_rules(self):
-        pool = {"liq": 0.01, "vol": 0, "txn": 100, "age_h": 24}
+    def test_missing_ticker_is_discovered_but_must_pass_orderbook(self):
+        class FakeExchange:
+            id = "testcex"
+            has = {"fetchTickers": True, "fetchOrderBook": True}
+            markets = {"ABC/USDT": {"base": "ABC", "quote": "USDT", "type": "spot", "spot": True}}
+            def load_markets(self): return self.markets
+            def fetch_tickers(self, symbols): return {}
+            def fetch_order_book(self, pair, limit=20): return {"bids": [], "asks": []}
+
+        exchange = FakeExchange()
+        with mock.patch.object(bot, "create_exchange", return_value=("testcex", exchange)):
+            _, _, markets = bot.fetch_exchange("testcex")
+        self.assertIn("ABC", markets)
+        self.assertEqual(markets["ABC"][2], 0)
+        self.assertIsNone(bot.orderbook_prices(exchange, "ABC/USDT"))
+
+    def test_zero_recent_activity_does_not_remove_age_rule(self):
+        pool = {"liq": 0, "vol": 0, "txn": 0, "age_h": 24}
         with mock.patch.multiple(
-            bot, MEME_MODE=False, MIN_LIQ=0, MIN_VOL=0, MIN_TXNS=100, MIN_AGE_H=24
+            bot, MEME_MODE=False, MIN_LIQ=0, MIN_VOL=0, MIN_TXNS=0, MIN_AGE_H=24
         ):
             self.assertEqual(bot.pool_tier(pool), "normal")
-            self.assertIsNone(bot.pool_tier({**pool, "txn": 99}))
             self.assertIsNone(bot.pool_tier({**pool, "age_h": 23}))
 
-    def test_meme_age_and_transaction_limits_are_preserved(self):
-        pool = {"liq": 0.01, "vol": 0, "txn": 200, "age_h": 72}
+    def test_meme_zero_transactions_and_age_limit(self):
+        pool = {"liq": 0, "vol": 0, "txn": 0, "age_h": 72}
         with mock.patch.multiple(
             bot, MEME_MODE=True, MEME_MIN_LIQ=0, MEME_MIN_VOL=0,
-            MEME_MIN_TXNS=200, MEME_MIN_AGE_H=72, MIN_TXNS=201,
+            MEME_MIN_TXNS=0, MEME_MIN_AGE_H=72, MIN_AGE_H=73,
         ):
             self.assertEqual(bot.pool_tier(pool), "risky")
-            self.assertIsNone(bot.pool_tier({**pool, "txn": 199}))
             self.assertIsNone(bot.pool_tier({**pool, "age_h": 71}))
 
-    def test_zero_or_thin_liquidity_still_fails_net_profit_estimate(self):
-        zero_depth = bot.estimate_net("dex2cex", "bingx", 1, 1.01, 1, 0, True, 0)
-        thin_depth = bot.estimate_net("dex2cex", "bingx", 1, 1.01, 1, 0.01, True, 0)
-        self.assertEqual(zero_depth, -100)
-        self.assertLess(thin_depth, 0)
+    def test_missing_reported_liquidity_does_not_prevent_preliminary_screen(self):
+        zero = bot.estimate_net("dex2cex", "bingx", 1.2, 1.21, 1, 0, True, 0)
+        thin = bot.estimate_net("dex2cex", "bingx", 1.2, 1.21, 1, 0.01, True, 0)
+        self.assertGreater(zero, 0)
+        self.assertEqual(zero, thin)
+
+    def test_zero_liquidity_pool_is_discovered(self):
+        response = mock.Mock(status_code=200)
+        response.json.return_value = {"pairs": [{
+            "chainId": "bsc", "baseToken": {"symbol": "ABC", "address": "0x" + "1" * 40},
+            "priceUsd": "1.0", "liquidity": {"usd": 0}, "volume": {"h24": 0},
+            "txns": {"h24": {"buys": 0, "sells": 0}}, "pairCreatedAt": 1,
+        }]}
+        with mock.patch.object(bot.LIMITER_DEX, "wait"), mock.patch.object(bot.requests, "get", return_value=response):
+            pools = bot.dex_pools("ABC")
+        self.assertEqual(pools["bsc"]["liq"], 0)
+        self.assertEqual(pools["bsc"]["txn"], 0)
+
+
+class ActualDepthTests(unittest.TestCase):
+    def test_single_sided_book_exposes_only_the_fillable_side(self):
+        exchange = mock.Mock(id="testcex", has={"fetchOrderBook": True})
+        exchange.fetch_order_book.return_value = {"bids": [[1, 20]], "asks": []}
+        with mock.patch.object(bot, "TRADE_SIZE", 10):
+            self.assertEqual(bot.orderbook_prices(exchange, "ABC/USDT"), (1, 0))
+        self.assertEqual(bot.orderbook_sell_vwap(exchange, "ABC/USDT", 10), 1)
+
+    def test_sell_depth_requires_full_kyber_quantity(self):
+        exchange = mock.Mock(id="testcex", has={"fetchOrderBook": True})
+        exchange.fetch_order_book.return_value = {"bids": [[1, 10]], "asks": [[1.1, 10]]}
+        self.assertEqual(bot.orderbook_sell_vwap(exchange, "ABC/USDT", 10), 1)
+        self.assertIsNone(bot.orderbook_sell_vwap(exchange, "ABC/USDT", 15))
+
+    def test_sell_depth_weights_multiple_levels(self):
+        exchange = mock.Mock(id="testcex", has={"fetchOrderBook": True})
+        exchange.fetch_order_book.return_value = {"bids": [[1, 5], [.8, 10]], "asks": []}
+        self.assertAlmostEqual(bot.orderbook_sell_vwap(exchange, "ABC/USDT", 10), .9)
+
+    def test_confirmed_dex_to_cex_refuses_insufficient_depth(self):
+        pool = {"addr": "0x" + "1" * 40, "risky": True}
+        with mock.patch.object(bot, "token_decimals", return_value=0), mock.patch.object(
+            bot, "kyber_quote", return_value=(15, 0)
+        ), mock.patch.object(bot, "orderbook_sell_vwap", return_value=None) as depth:
+            with self.assertRaisesRegex(ValueError, "cannot fill"):
+                bot.confirmed_net("dex2cex", "bingx", "ABC", "bsc", pool, 1, 1.1, 0, object(), "ABC/USDT")
+        self.assertEqual(depth.call_args.args[2], 15)
 
 
 class TelegramTests(unittest.TestCase):

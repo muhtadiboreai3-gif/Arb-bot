@@ -13,6 +13,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 import requests
+from lbank_v3 import LBankV3
 try:
     import ccxt
 except ImportError:
@@ -70,12 +71,12 @@ DEX_FEE, SLIPPAGE = envf("DEX_FEE_PCT", .25), envf("SLIPPAGE_PCT", .5)
 EXTRA_COST, ETH_GAS_MULT = envf("EXTRA_COST_USDT", .5), envf("GAS_ETHEREUM_MULT", 6)
 MIN_NET, MAX_SPREAD = envf("MIN_NET_PCT", 5), envf("MAX_SPREAD_PCT", 30)
 MIN_LIQ, MIN_VOL = envf("MIN_LIQUIDITY_USD", 0), envf("MIN_DEX_VOLUME_24H", 0)
-MIN_CEX_VOL, MIN_TXNS = envf("MIN_CEX_VOLUME_24H", 0), int(envf("MIN_TXNS_24H", 100))
+MIN_CEX_VOL, MIN_TXNS = envf("MIN_CEX_VOLUME_24H", 0), int(envf("MIN_TXNS_24H", 0))
 MIN_AGE_H = envf("MIN_AGE_HOURS", 24)
 MEME_MODE = env("MEME_MODE", "0") == "1"
 MEME_MIN_LIQ, MEME_MIN_VOL = envf("MEME_MIN_LIQ_USD", 0), envf("MEME_MIN_VOL_USD", 0)
 MEME_MIN_NET, MEME_MIN_AGE_H = envf("MEME_MIN_NET_PCT", 8), envf("MEME_MIN_AGE_H", 72)
-MEME_MIN_TXNS, MEME_SLIPPAGE = int(envf("MEME_MIN_TXNS", 200)), envf("MEME_EXTRA_SLIPPAGE_PCT", 2)
+MEME_MIN_TXNS, MEME_SLIPPAGE = int(envf("MEME_MIN_TXNS", 0)), envf("MEME_EXTRA_SLIPPAGE_PCT", 2)
 # Kyber route confirmation is separate from CEX deposit/withdraw network confirmation.
 WALLET_CONFIRM = env("WALLET_CONFIRM", "1") == "1"
 REQUIRE_CONFIRMED_NETWORK = env("REQUIRE_CONFIRMED_NETWORK", "0") == "1"
@@ -89,6 +90,7 @@ MAX_MARKETS_PER_EXCHANGE = max(1, int(envf("MAX_MARKETS_PER_EXCHANGE", 2500)))
 BUDGET_MIN, COOLDOWN_MIN = max(1, envf("RUN_BUDGET_MIN", 4)), envf("COOLDOWN_MIN", 60)
 NEG_CACHE_H, THREADS = envf("NO_DEX_CACHE_HOURS", 6), max(1, int(envf("THREADS", 6)))
 DIAG_EVERY_MIN = envf("DIAG_EVERY_MIN", 0)
+MAX_CEX_RETRIES = max(0, min(1, int(envf("MAX_CEX_RETRIES", 1))))
 BLOCKLIST = {x.strip().upper() for x in env("BLOCKLIST", "USDT,USDC,BUSD,DAI,TUSD,USDP,FDUSD").split(",") if x.strip()}
 
 BINGX = "https://open-api.bingx.com"
@@ -114,6 +116,19 @@ class Limiter:
         if delay: time.sleep(delay)
 
 LIMITER_DEX, LIMITER_CG, LIMITER_KYBER = Limiter(4.5), Limiter(.4), Limiter(2.5)
+
+CEX_DIAGNOSTICS: dict[str, dict] = {}
+
+def cex_diag(exchange: str) -> dict:
+    return CEX_DIAGNOSTICS.setdefault(exchange, {"status":"starting", "markets":0,
+        "eligible_spot_markets":0, "tickers_received":0, "symbols":0,
+        "symbols_with_valid_ticker":0, "failure_reason":None, "failure_type":None, "retries":0})
+
+def record_cex_failure(exchange: str, exc: Exception) -> str:
+    reason = classify_cex_error(exc)
+    row = cex_diag(exchange)
+    row["failure_reason"], row["failure_type"] = reason, type(exc).__name__
+    return reason
 
 
 def num(value: Any) -> float:
@@ -194,6 +209,8 @@ def exchange_id(requested: str) -> str:
 
 
 def create_exchange(requested: str):
+    if requested == "lbank":
+        return "lbank", LBankV3()
     if ccxt is None: raise RuntimeError("install ccxt")
     eid = exchange_id(requested)
     constructor = getattr(ccxt, eid, None)
@@ -216,42 +233,81 @@ def spot_symbols(exchange: Any) -> list[str]:
     return symbols
 
 
+def classify_cex_error(exc: Exception) -> str:
+    name = type(exc).__name__
+    response = getattr(exc, "response", None)
+    status = getattr(response, "status_code", getattr(exc, "http_status", None))
+    try: status = int(status) if status is not None else None
+    except (TypeError, ValueError): status = None
+    text = str(exc).lower()
+    if status == 451 or any(x in text for x in ("restricted location", "unavailable in your region", "jurisdiction", "geoblock", "geo-block", "not available to users", "block access from your country")):
+        return "geo_or_policy_block"
+    if status == 429 or name in {"RateLimitExceeded", "DDoSProtection"} or "rate limit" in text:
+        return "rate_limit"
+    if name in {"AuthenticationError", "PermissionDenied", "InvalidNonce"} or status in {401,403}:
+        return "auth_or_permission"
+    if name in {"RequestTimeout", "ReadTimeout", "ConnectTimeout", "Timeout", "ConnectionError", "NetworkError", "ExchangeNotAvailable", "OnMaintenance"} or (status is not None and status >= 500):
+        return "transient_network_or_service"
+    return "exchange_error"
+
+
 def retryable_cex_error(exc: Exception) -> bool:
-    return type(exc).__name__ in {
-        "DDoSProtection", "ExchangeNotAvailable", "NetworkError", "OnMaintenance",
-        "RateLimitExceeded", "RequestTimeout",
-    }
+    return classify_cex_error(exc) in {"rate_limit", "transient_network_or_service"}
 
 
 def retry_exchange_call(call, exchange_id: str, operation: str):
-    for attempt in range(3):
+    for attempt in range(MAX_CEX_RETRIES + 1):
         try: return call()
         except Exception as exc:
-            if attempt >= 2 or not retryable_cex_error(exc): raise
-            delay = 2 ** (attempt + 1)
-            print(f"{exchange_id} {operation} retry {attempt + 1}/2 after {type(exc).__name__}", file=sys.stderr)
+            if attempt >= MAX_CEX_RETRIES or not retryable_cex_error(exc): raise
+            reason = classify_cex_error(exc)
+            delay = 10 if reason == "rate_limit" else 2
+            response = getattr(exc, "response", None)
+            retry_after = (getattr(response, "headers", {}) or {}).get("Retry-After")
+            try:
+                if retry_after is not None: delay = max(delay, float(retry_after))
+            except (TypeError, ValueError):
+                # An unparseable provider cooldown should not trigger an early retry.
+                raise exc
+            if delay > 30: raise exc
+            cex_diag(exchange_id)["retries"] += 1
+            print(f"{exchange_id} {operation} retry {attempt + 1}/{MAX_CEX_RETRIES} after {reason} (wait {delay}s)", file=sys.stderr)
             time.sleep(delay)
 
 
 def get_tickers(exchange: Any, symbols: list[str]) -> dict:
+    # LBank V3 exposes one all-tickers endpoint, so call it once per scan.
+    if isinstance(exchange, LBankV3):
+        try: return retry_exchange_call(exchange.fetch_tickers, exchange.id, "bulk ticker")
+        except Exception as exc:
+            print(f"{exchange.id} bulk ticker failed ({record_cex_failure(exchange.id, exc)})", file=sys.stderr)
+            return {}
     if cap(exchange, "fetchTickers"):
         found = {}
+        consecutive_failures = 0
         for offset in range(0, len(symbols), 100):
             try:
                 batch = retry_exchange_call(lambda: exchange.fetch_tickers(symbols[offset:offset+100]), exchange.id, "bulk ticker")
                 if isinstance(batch, dict): found.update(batch)
+                consecutive_failures = 0
             except TypeError:
                 try: return exchange.fetch_tickers() or found
-                except Exception as exc: print(f"{exchange.id} bulk ticker failed ({type(exc).__name__})", file=sys.stderr)
+                except Exception as exc: print(f"{exchange.id} bulk ticker failed ({record_cex_failure(exchange.id, exc)})", file=sys.stderr)
                 break
             except Exception as exc:
-                print(f"{exchange.id} bulk ticker batch failed ({type(exc).__name__})", file=sys.stderr)
+                reason=record_cex_failure(exchange.id, exc)
+                consecutive_failures += 1
+                print(f"{exchange.id} bulk ticker batch failed ({reason})", file=sys.stderr)
+                if reason in {"rate_limit", "geo_or_policy_block", "auth_or_permission"} or consecutive_failures >= 2: break
         return found
     found = {}
     if cap(exchange, "fetchTicker"):
         for pair in symbols[:MAX_MARKETS_PER_EXCHANGE]:
             try: found[pair] = retry_exchange_call(lambda: exchange.fetch_ticker(pair), exchange.id, "ticker")
-            except Exception as exc: print(f"{exchange.id} ticker skipped ({type(exc).__name__})", file=sys.stderr)
+            except Exception as exc:
+                reason=record_cex_failure(exchange.id, exc)
+                print(f"{exchange.id} ticker skipped ({reason})", file=sys.stderr)
+                if reason in {"rate_limit", "geo_or_policy_block", "auth_or_permission"}: break
     return found
 
 
@@ -260,23 +316,34 @@ def fetch_exchange(requested: str):
     retry_exchange_call(exchange.load_markets, eid, "market load")
     symbols = spot_symbols(exchange)
     tickers = get_tickers(exchange, symbols) if symbols else {}
+    diag = cex_diag(requested)
+    diag["markets"] = len(getattr(exchange, "markets", {}) or {})
+    diag["eligible_spot_markets"] = len(symbols)
+    diag["tickers_received"] = len(tickers)
     result = {}
-    for pair, ticker in tickers.items():
-        if not isinstance(ticker, dict): continue
+    for pair in symbols:
+        ticker = tickers.get(pair) or {}
+        if not isinstance(ticker, dict): ticker = {}
         market = (getattr(exchange, "markets", {}) or {}).get(pair, {})
         if not market or market.get("spot") is False or market.get("type") not in (None, "spot"): continue
         if str(market.get("quote") or "").upper() not in QUOTES or ":" in str(pair): continue
         base = str(market.get("base") or ticker.get("base") or "").upper()
         bid, ask, last = num(ticker.get("bid")), num(ticker.get("ask")), num(ticker.get("last"))
-        volume = num(ticker.get("quoteVolume"))
+        volume = max(0.0, num(ticker.get("quoteVolume")))
         if volume <= 0 and num(ticker.get("baseVolume")) > 0 and last > 0: volume = num(ticker.get("baseVolume")) * last
-        if not base or bid <= 0 or ask <= 0 or ask < bid: continue
-        if base not in result or volume > result[base][2]: result[base] = (bid, ask, volume, True, pair)
+        if not base: continue
+        valid_quote = bid > 0 and ask >= bid
+        previous = result.get(base)
+        previous_quote = previous and previous[0] > 0 and previous[1] >= previous[0]
+        if previous is None or (valid_quote and not previous_quote) or (valid_quote == bool(previous_quote) and volume > previous[2]):
+            result[base] = (bid, ask, volume, True, pair)
+    diag["symbols"] = len(result)
+    diag["symbols_with_valid_ticker"] = sum(1 for bid,ask,*_ in result.values() if bid > 0 and ask >= bid)
     return eid, exchange, result
 
 
 def orderbook_prices(exchange: Any, pair: str) -> tuple[float,float] | None:
-    """Return size-weighted bid/ask prices only if the book can fill TRADE_SIZE."""
+    """Return fillable quote-size VWAP per side; an unavailable side is zero."""
     if not cap(exchange, "fetchOrderBook") or TRADE_SIZE <= 0: return None
     try:
         book = exchange.fetch_order_book(pair, limit=20)
@@ -296,7 +363,27 @@ def orderbook_prices(exchange: Any, pair: str) -> tuple[float,float] | None:
         if remaining > max(1e-8, TRADE_SIZE * 1e-8) or base_filled <= 0: return 0.0
         return TRADE_SIZE / base_filled
     bid, ask = vwap(book.get("bids")), vwap(book.get("asks"))
-    return (bid, ask) if bid > 0 and ask > 0 and ask >= bid else None
+    if bid > 0 and ask > 0 and ask < bid: return None
+    return (bid, ask) if bid > 0 or ask > 0 else None
+
+
+def orderbook_sell_vwap(exchange: Any, pair: str, base_amount: float) -> float | None:
+    """Executable bid VWAP for the entire base quantity obtained from Kyber."""
+    if not cap(exchange, "fetchOrderBook") or base_amount <= 0: return None
+    try: book = exchange.fetch_order_book(pair, limit=20)
+    except Exception as exc:
+        print(f"{exchange.id} sell order book unavailable ({type(exc).__name__})", file=sys.stderr)
+        return None
+    remaining, proceeds = base_amount, 0.0
+    for level in book.get("bids") or []:
+        if len(level) < 2: continue
+        price, quantity = num(level[0]), num(level[1])
+        if price <= 0 or quantity <= 0: continue
+        take = min(remaining, quantity)
+        proceeds += take * price
+        remaining -= take
+        if remaining <= max(1e-12, base_amount * 1e-8): break
+    return proceeds / base_amount if remaining <= max(1e-12, base_amount * 1e-8) and proceeds > 0 else None
 
 
 def load_currencies(exchange_id: str, exchange) -> dict:
@@ -494,7 +581,9 @@ def dex_pools(symbol: str) -> dict[str,dict]:
         if str(token.get("symbol") or "").upper() != symbol.upper(): continue
         address, price = contract(token.get("address")), num(pair.get("priceUsd"))
         liq = num((pair.get("liquidity") or {}).get("usd"))
-        if not address or price<=0 or liq<=0: continue
+        # A missing/zero reported pool liquidity figure is not an execution test.
+        # A verified identity and a profitable executable Kyber quote remain mandatory.
+        if not address or price<=0: continue
         tx = (pair.get("txns") or {}).get("h24") or {}; created = num(pair.get("pairCreatedAt"))
         record = {"price":price,"liq":liq,"vol":num((pair.get("volume") or {}).get("h24")),
                   "txn":num(tx.get("buys"))+num(tx.get("sells")),
@@ -519,8 +608,10 @@ def pool_tier(pool: dict) -> str | None:
 
 def estimate_net(direction: str, ex: str, bid: float, ask: float, dex_price: float, liq: float,
                  risky: bool, costs: float) -> float:
-    if liq<=0 or TRADE_SIZE<=0: return -100
-    impact=2*TRADE_SIZE/liq*100; slip=(SLIPPAGE+impact+(MEME_SLIPPAGE if risky else 0))/100
+    if TRADE_SIZE<=0: return -100
+    # Preliminary screen only: reported liquidity may be absent, stale, or describe
+    # one pool while Kyber routes over several. The final quote prices real impact.
+    slip=(SLIPPAGE+(MEME_SLIPPAGE if risky else 0))/100
     fee=cex_fee_pct(ex)/100
     if direction=="dex2cex": gross=bid*(1-fee)/(dex_price*(1+slip)*(1+DEX_FEE/100))-1
     else: gross=dex_price*(1-slip)*(1-DEX_FEE/100)/(ask*(1+fee))-1
@@ -555,14 +646,17 @@ def kyber_quote(chain: str,token_in: str,token_out: str,amount: int) -> tuple[in
     return int(out),cost
 
 
-def confirmed_net(direction: str,exchange: str,symbol: str,chain: str,pool: dict,bid: float,ask: float,extra: float) -> float:
+def confirmed_net(direction: str,exchange: str,symbol: str,chain: str,pool: dict,bid: float,ask: float,extra: float,exchange_obj: Any,pair: str) -> float:
     cfg=CHAIN_CONFIG[chain]; stable=contract(cfg.get("stable_address"))
     if not stable: raise ValueError("stable asset contract missing")
     stable_dec=int(cfg.get("stable_decimals",6)); addr=pool["addr"]; decimals=token_decimals(chain,addr)
     _,multiplier=split_multiplier(symbol); fee=cex_fee_pct(exchange)/100
     if direction=="dex2cex":
         out,route_cost=kyber_quote(chain,stable,addr,int(Decimal(str(TRADE_SIZE))*Decimal(10)**stable_dec))
-        usd=(out/(10**decimals)/multiplier)*bid*(1-fee)
+        token_amount=out/(10**decimals)/multiplier
+        actual_bid=orderbook_sell_vwap(exchange_obj,pair,token_amount)
+        if not actual_bid: raise ValueError("CEX bid depth cannot fill Kyber output")
+        usd=token_amount*actual_bid*(1-fee)
     else:
         amount=TRADE_SIZE/ask*(1-fee)*multiplier
         out,route_cost=kyber_quote(chain,addr,stable,int(Decimal(str(amount))*Decimal(10)**decimals))
@@ -606,11 +700,11 @@ def send_tickers(symbols: list[str]) -> bool:
 def verify_wallet(alerts: list[tuple]) -> list[tuple]:
     confirmed=[]
     for row in sorted(alerts,key=lambda item:-item[0])[:WALLET_MAX]:
-        rough,symbol,ex,chain,direction,bid,ask,exact,dex_price,pool,risky,network=row
+        rough,symbol,ex,chain,direction,bid,ask,exact,dex_price,pool,risky,network,exchange_obj,pair=row
         if not CHAIN_CONFIG.get(chain,{}).get("kyber_chain"): continue
         pool["risky"]=risky
         extra=network.get("fee_usd",0) if direction=="cex2dex" else 0
-        try: actual=confirmed_net(direction,ex,symbol,chain,pool,bid,ask,extra)
+        try: actual=confirmed_net(direction,ex,symbol,chain,pool,bid,ask,extra,exchange_obj,pair)
         except Exception as exc:
             print(f"route quote failed {symbol}/{chain} ({type(exc).__name__})",file=sys.stderr); continue
         threshold=MEME_MIN_NET if risky else MIN_NET
@@ -630,11 +724,18 @@ def main() -> None:
     state=load_state(); state.setdefault("cool",{}); state.setdefault("nodex",{})
     now=time.time(); books={}; exchanges={}; currencies={}
     for requested in EXCHANGES:
+        diag_cex=cex_diag(requested)
         try:
             eid,exchange,market_data=fetch_exchange(requested)
             if market_data:
                 books[eid]=market_data; exchanges[eid]=exchange; currencies[eid]=load_currencies(eid,exchange)
-        except Exception as exc: print(f"{requested} skipped ({type(exc).__name__})",file=sys.stderr)
+                diag_cex["status"]="partial" if diag_cex["failure_reason"] else "ok"
+            else:
+                diag_cex["status"]="no_spot_markets"
+        except Exception as exc:
+            diag_cex["status"]="failed"
+            print(f"{requested} skipped ({record_cex_failure(requested, exc)})",file=sys.stderr)
+    print("cex_diagnostics:",json.dumps(CEX_DIAGNOSTICS,ensure_ascii=False,sort_keys=True))
     if not books: print("no active CEX spot markets found",file=sys.stderr); sys.exit(1)
     if REQUIRE_CONFIRMED_NETWORK:
         BINGX_NETWORKS=bingx_networks() if "bingx" in books else {}
@@ -649,10 +750,16 @@ def main() -> None:
     symbols=[s for s in sorted(volume,key=volume.get,reverse=True) if s not in BLOCKLIST and split_multiplier(s)[0] not in BLOCKLIST and volume[s]>=MIN_CEX_VOL]
     if MAX_SYMBOLS: symbols=symbols[:MAX_SYMBOLS]
     dex_symbols=list(dict.fromkeys(split_multiplier(s)[0] for s in symbols))
+    total_dex_symbols=len(dex_symbols)
+    # Alerts already require CoinGecko contract identity. Do not spend limited
+    # DEX API requests on symbols that cannot pass the mandatory identity test.
+    dex_symbols=[s for s in dex_symbols if CG_READY and s in CG_SYMBOLS]
+    print(f"DEX identity-eligible symbols={len(dex_symbols)}/{total_dex_symbols}; CoinGecko ready={CG_READY}")
     ordered=_rotate(dex_symbols,str(state.get("scan_cursor","")))
     todo=[s for s in ordered if now-num(state["nodex"].get(s,0))>NEG_CACHE_H*3600]
     print(f"spot symbols={len(symbols)} DEX queries={len(todo)} chains={CHAINS}")
     found={s:{} for s in ordered}; started_at=time.monotonic(); cursor=str(state.get("scan_cursor","")); deferred=0
+    processed=0; lookup_failed=0
     def search(symbol: str):
         if time.monotonic()-started_at>BUDGET_MIN*60:return symbol,None,False
         try:return symbol,dex_pools(symbol),True
@@ -664,10 +771,15 @@ def main() -> None:
             detail = str(exc) if isinstance(exc, RuntimeError) and str(exc).startswith("DexScreener ") else type(exc).__name__
             print(f"DEX lookup skipped {symbol} ({detail})",file=sys.stderr); return symbol,None,True
     with ThreadPoolExecutor(max_workers=THREADS) as pool:
-        for symbol,result,was_started in pool.map(search,todo):
-            if not was_started: deferred+=1; break
+        for index,(symbol,result,was_started) in enumerate(pool.map(search,todo)):
+            if not was_started:
+                deferred=len(todo)-index
+                break
             cursor=symbol
-            if result is None:continue
+            processed+=1
+            if result is None:
+                lookup_failed+=1
+                continue
             found[symbol]=result
             if not result:state["nodex"][symbol]=now
     state["scan_cursor"]=cursor
@@ -675,7 +787,10 @@ def main() -> None:
         if found.get(symbol):state["nodex"].pop(symbol,None)
     if deferred:print(f"run time budget reached; {deferred} queries deferred")
 
-    candidates=[]; diag={"symbols":len(symbols),"dex_queries":len(todo),"pools":0,"checked":0,"depth_rejected":0,"identity_rejected":0,"network_rejected":0,"quote_confirmed":0}
+    candidates=[]; diag={"symbols":len(symbols),"dex_queries_planned":len(todo),"dex_results_processed":processed,
+        "dex_lookup_failures":lookup_failed,"dex_unprocessed":deferred,"pools":0,"pool_filter_rejected":0,
+        "ambiguous_rejected":0,"checked":0,"depth_rejected":0,"identity_rejected":0,
+        "spread_rejected":0,"network_rejected":0,"candidates":0,"kyber_quote_cap":WALLET_MAX,"quote_confirmed":0}
     cool={str(k):num(v) for k,v in state["cool"].items()}
     depth_cache={}
     for symbol in symbols:
@@ -683,7 +798,10 @@ def main() -> None:
         dex_symbol,mult=split_multiplier(symbol)
         for chain,pool in found.get(dex_symbol,{}).items():
             diag["pools"]+=1; kind=pool_tier(pool)
-            if not kind or (pool.get("ambiguous") and SKIP_AMBIGUOUS):continue
+            if not kind:
+                diag["pool_filter_rejected"]+=1;continue
+            if pool.get("ambiguous") and SKIP_AMBIGUOUS:
+                diag["ambiguous_rejected"]+=1;continue
             if not contract_is_verified(chain,pool["addr"],dex_symbol):diag["identity_rejected"]+=1;continue
             pool["risky"]=kind=="risky"; price=pool["price"]*mult; threshold=MEME_MIN_NET if pool["risky"] else MIN_NET
             for ex,market_data in books.items():
@@ -694,15 +812,21 @@ def main() -> None:
                 if depth_key not in depth_cache:depth_cache[depth_key]=orderbook_prices(exchanges[ex],pair)
                 depth=depth_cache[depth_key]
                 if not depth:diag["depth_rejected"]+=1;continue
-                bid,ask=depth; spread=abs(price/((bid+ask)/2)-1)*100
-                if MAX_SPREAD>0 and spread>MAX_SPREAD:continue
+                bid,ask=depth
+                reference=(bid+ask)/2 if bid > 0 and ask > 0 else bid or ask
+                spread=abs(price/reference-1)*100
+                if MAX_SPREAD>0 and spread>MAX_SPREAD:
+                    diag["spread_rejected"]+=1;continue
                 diag["checked"]+=1
                 for direction in ("dex2cex","cex2dex"):
+                    if direction=="dex2cex" and bid<=0:continue
+                    if direction=="cex2dex" and ask<=0:continue
                     preliminary=estimate_net(direction,ex,bid,ask,price,pool["liq"],pool["risky"],gas_cost(chain))
                     if preliminary<threshold or preliminary<=0:continue
                     network=verify_network(ex,currencies.get(ex,{}),symbol,chain,direction,pool["addr"],ask)
                     if network is None:diag["network_rejected"]+=1;continue
-                    candidates.append((preliminary,symbol,ex,chain,direction,bid,ask,exact,price,pool,pool["risky"],network))
+                    candidates.append((preliminary,symbol,ex,chain,direction,bid,ask,exact,price,pool,pool["risky"],network,exchanges[ex],pair))
+    diag["candidates"]=len(candidates)
     if WALLET_CONFIRM:
         confirmed=verify_wallet(candidates)
     else:
@@ -719,8 +843,7 @@ def main() -> None:
             for row in final:state["cool"][row[1]]=now
             sent=len(tickers)
     else:print("no verified high-net opportunities")
-    if DIAG_EVERY_MIN>0 and now-num(state.get("last_diag",0))>=DIAG_EVERY_MIN*60-120:
-        state["last_diag"]=now; print("diagnostic:",json.dumps(diag,ensure_ascii=False,sort_keys=True))
+    print("scan_diagnostics:",json.dumps(diag,ensure_ascii=False,sort_keys=True))
     state["cool"]={k:v for k,v in state["cool"].items() if now-num(v)<86400}
     state["nodex"]={k:v for k,v in state["nodex"].items() if now-num(v)<NEG_CACHE_H*3600}
     save_state(state); print(f"done: {sent} ticker-only alerts")

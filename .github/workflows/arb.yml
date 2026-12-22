@@ -68,7 +68,7 @@ jobs:
           MIN_LIQUIDITY_USD: "0"
           MIN_DEX_VOLUME_24H: "0"
           MIN_CEX_VOLUME_24H: "0"
-          MIN_TXNS_24H: ${{ vars.MIN_TXNS_24H }}
+          MIN_TXNS_24H: "0"
           MIN_AGE_HOURS: ${{ vars.MIN_AGE_HOURS }}
           BLOCKLIST: ${{ vars.BLOCKLIST }}
           MEME_MODE: "1"
@@ -76,7 +76,7 @@ jobs:
           MEME_MIN_VOL_USD: "0"
           MEME_MIN_NET_PCT: "8"
           MEME_MIN_AGE_H: "72"
-          MEME_MIN_TXNS: "200"
+          MEME_MIN_TXNS: "0"
           MEME_EXTRA_SLIPPAGE_PCT: "2"
           WALLET_CONFIRM: "1"
           REQUIRE_CONFIRMED_NETWORK: "0"
