@@ -4,7 +4,7 @@
 Not universal coverage: CCXT capabilities vary by exchange; DexScreener indexes only
 supported pairs/chains; CoinGecko only verifies listed contracts; Kyber quotes only
 configured supported EVM chains. No trade, signing, or transfer methods are implemented.
-Telegram notification content is deliberately limited to the coin ticker.
+Telegram alerts include the coin ticker and verified buy/sell venues.
 """
 from __future__ import annotations
 import hashlib, hmac, json, os, re, sys, time, threading
@@ -43,7 +43,7 @@ def json_env(name: str, default: Any) -> Any:
 DEFAULT_CHAIN_CONFIG = {
     "bsc": {"name":"BSC", "dex_chain_id":"bsc", "coingecko_platform_id":"binance-smart-chain", "kyber_chain":"bsc", "rpc":"https://bsc-dataseed.binance.org", "stable_address":"0x55d398326f99059fF775485246999027B3197955", "stable_decimals":18},
     "base": {"name":"Base", "dex_chain_id":"base", "coingecko_platform_id":"base", "kyber_chain":"base", "rpc":"https://mainnet.base.org", "stable_address":"0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", "stable_decimals":6},
-    "polygon": {"name":"Polygon", "dex_chain_id":"polygon", "coingecko_platform_id":"polygon-pos", "kyber_chain":"polygon", "rpc":"https://polygon-rpc.com", "stable_address":"0xc2132D05D31c914a87C6611C10748AEb04B58e8F", "stable_decimals":6},
+    "polygon": {"name":"Polygon", "dex_chain_id":"polygon", "coingecko_platform_id":"polygon-pos", "kyber_chain":"polygon", "rpc":"https://polygon-bor-rpc.publicnode.com", "stable_address":"0xc2132D05D31c914a87C6611C10748AEb04B58e8F", "stable_decimals":6},
     "arbitrum": {"name":"Arbitrum", "dex_chain_id":"arbitrum", "coingecko_platform_id":"arbitrum-one", "kyber_chain":"arbitrum", "rpc":"https://arb1.arbitrum.io/rpc", "stable_address":"0xFd086bC7CD5C481DCC9C85EBE478A1C0b69FCbb9", "stable_decimals":6},
     "optimism": {"name":"Optimism", "dex_chain_id":"optimism", "coingecko_platform_id":"optimistic-ethereum", "kyber_chain":"optimism", "rpc":"https://mainnet.optimism.io", "stable_address":"0x94b008aA00579c1307B0EF2c499aD98a8ce58e58", "stable_decimals":6},
     "avalanche": {"name":"Avalanche", "dex_chain_id":"avalanche", "coingecko_platform_id":"avalanche", "kyber_chain":"avalanche", "rpc":"https://api.avax.network/ext/bc/C/rpc", "stable_address":"0x9702230A8Ea53601f5cD2dc00fDBc13d4dF4A8c7", "stable_decimals":6},
@@ -155,6 +155,12 @@ def http_json(method: str, url: str, **kwargs) -> dict:
         if not isinstance(result, dict): raise ValueError("unexpected API response")
         return result
     raise RuntimeError("API retries exhausted")
+
+
+def failure_label(exc: Exception) -> str:
+    response=getattr(exc,"response",None)
+    status=getattr(response,"status_code",None)
+    return f"{type(exc).__name__} HTTP {status}" if status is not None else type(exc).__name__
 
 
 def split_multiplier(symbol: str) -> tuple[str, float]:
@@ -726,7 +732,7 @@ def verify_wallet(alerts: list[tuple]) -> list[tuple]:
         extra=network.get("fee_usd",0) if direction=="cex2dex" else 0
         try: actual=confirmed_net(direction,ex,symbol,chain,pool,bid,ask,extra,exchange_obj,pair)
         except Exception as exc:
-            print(f"route quote failed {symbol}/{chain} ({type(exc).__name__})",file=sys.stderr); continue
+            print(f"route confirmation failed {symbol}/{chain} ({failure_label(exc)})",file=sys.stderr); continue
         threshold=profit_threshold(risky)
         if actual>0 and actual>=threshold: confirmed.append((actual,)+row[1:])
     return confirmed

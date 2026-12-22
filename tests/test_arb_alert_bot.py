@@ -103,6 +103,17 @@ class NetworkSafetyTests(unittest.TestCase):
             self.assertTrue(bot.contract_is_verified("bsc", self.expected, "ABC"))
             self.assertFalse(bot.contract_is_verified("bsc", self.expected, "OTHER"))
 
+    def test_polygon_decimals_uses_available_public_rpc(self):
+        address = "0x" + "2" * 40
+        with mock.patch.object(bot, "http_json", return_value={"result": "0x12"}) as request:
+            self.assertEqual(bot.token_decimals("polygon", address), 18)
+        self.assertEqual(request.call_args.args[:2], ("POST", "https://polygon-bor-rpc.publicnode.com"))
+        bot.DECIMALS_CACHE.pop(("polygon", address.lower()), None)
+
+    def test_http_failure_diagnostic_includes_status_code(self):
+        error = bot.requests.HTTPError(response=mock.Mock(status_code=401))
+        self.assertEqual(bot.failure_label(error), "HTTPError HTTP 401")
+
 
 class LiquidityVolumeTests(unittest.TestCase):
     def test_zero_volume_cex_market_is_kept_for_orderbook_validation(self):
