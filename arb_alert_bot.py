@@ -76,7 +76,10 @@ MEME_MODE = env("MEME_MODE", "0") == "1"
 MEME_MIN_LIQ, MEME_MIN_VOL = envf("MEME_MIN_LIQ_USD", 20000), envf("MEME_MIN_VOL_USD", 15000)
 MEME_MIN_NET, MEME_MIN_AGE_H = envf("MEME_MIN_NET_PCT", 8), envf("MEME_MIN_AGE_H", 72)
 MEME_MIN_TXNS, MEME_SLIPPAGE = int(envf("MEME_MIN_TXNS", 200)), envf("MEME_EXTRA_SLIPPAGE_PCT", 2)
+# Kyber route confirmation is separate from CEX deposit/withdraw network confirmation.
 WALLET_CONFIRM = env("WALLET_CONFIRM", "1") == "1"
+REQUIRE_CONFIRMED_NETWORK = env("REQUIRE_CONFIRMED_NETWORK", "0") == "1"
+UNKNOWN_CEX_WITHDRAW_FEE_USD = max(0.0, envf("UNKNOWN_CEX_WITHDRAW_FEE_USD", 1.0))
 WALLET_MAX = max(0, int(envf("WALLET_MAX_CHECKS", 25)))
 SKIP_AMBIGUOUS = env("SKIP_AMBIGUOUS", "1") == "1"
 AMBIG_MIN_LIQ = envf("AMBIG_MIN_LIQ_USD", 5000)
@@ -368,17 +371,33 @@ def cex_network_records(currency: dict, symbol: str) -> list[dict]:
 def verify_network(exchange_id: str, currencies: dict, symbol: str, chain: str, direction: str,
                    dex_address: str, ask: float) -> dict | None:
     base_symbol, _ = split_multiplier(symbol)
+    expected_contract = contract(dex_address)
+    if not expected_contract: return None
     if exchange_id == "bingx":
         records = [BINGX_NETWORKS.get(symbol, {}).get(chain) or BINGX_NETWORKS.get(base_symbol, {}).get(chain)]
     else:
         currency = next((val for key,val in currencies.items() if str(key).upper() in {symbol.upper(),base_symbol.upper()}), None)
         records = cex_network_records(currency, base_symbol) if isinstance(currency, dict) else []
         records = [r for r in records if r["chain"] == chain]
+    if not REQUIRE_CONFIRMED_NETWORK:
+        # CoinGecko contract identity is checked upstream; ignore CEX deposit/withdraw flags,
+        # but reject any known contradictory CEX contract and preserve available fee data.
+        matching = [r for r in records if r and contract(r.get("contract")) == expected_contract]
+        known_contracts = [contract(r.get("contract")) for r in records if r and contract(r.get("contract"))]
+        if known_contracts and expected_contract not in known_contracts: return None
+        row = matching[0] if matching else None
+        fee_usd = UNKNOWN_CEX_WITHDRAW_FEE_USD if direction == "cex2dex" else 0.0
+        if row and direction == "cex2dex":
+            fee = num(row.get("fee")); asset = str(row.get("fee_asset") or base_symbol).upper()
+            if fee > 0:
+                if asset in {symbol.upper(),base_symbol}: fee_usd = max(fee_usd, fee * ask)
+                elif asset in QUOTES: fee_usd = max(fee_usd, fee)
+        return {"fee_usd":fee_usd,"match":bool(row),"network_confirmed":False}
     for row in records:
         if not row: continue
         enabled = row.get("dep") if direction == "dex2cex" else row.get("wd")
         if enabled is not True: continue  # unknown is never confirmation
-        if not row.get("contract") or row["contract"] != contract(dex_address): continue
+        if not row.get("contract") or row["contract"] != expected_contract: continue
         fee_usd = 0.0
         fee = num(row.get("fee")) if direction == "cex2dex" else 0.0
         asset = str(row.get("fee_asset") or base_symbol).upper()
@@ -435,10 +454,18 @@ def dex_pools(symbol: str) -> dict[str,dict]:
     data = None
     for attempt in range(3):
         LIMITER_DEX.wait()
-        response = requests.get(DEXS_SEARCH,params={"q":symbol},headers={"User-Agent":"arb-alert/5.0"},timeout=25)
-        if response.status_code == 429: time.sleep(4*(attempt+1)); continue
+        try:
+            response = requests.get(DEXS_SEARCH,params={"q":symbol},headers={"User-Agent":"arb-alert/5.0"},timeout=25)
+        except (requests.Timeout, requests.ConnectionError):
+            if attempt == 2: raise
+            time.sleep(2 ** (attempt + 1)); continue
+        if response.status_code == 429 or response.status_code >= 500:
+            if attempt == 2: raise RuntimeError(f"DexScreener HTTP {response.status_code} after retries")
+            try: delay = float(response.headers.get("Retry-After", ""))
+            except (TypeError, ValueError): delay = 4 * (attempt + 1)
+            time.sleep(min(20, max(1, delay))); continue
         response.raise_for_status(); data = response.json(); break
-    if data is None: raise RuntimeError("DexScreener rate limited")
+    if data is None: raise RuntimeError("DexScreener retries exhausted")
     by_chain: dict[str,dict[str,dict]] = {}
     for pair in data.get("pairs") or []:
         dex_chain = str(pair.get("chainId") or "").lower()
@@ -582,7 +609,11 @@ def main() -> None:
                 books[eid]=market_data; exchanges[eid]=exchange; currencies[eid]=load_currencies(eid,exchange)
         except Exception as exc: print(f"{requested} skipped ({type(exc).__name__})",file=sys.stderr)
     if not books: print("no active CEX spot markets found",file=sys.stderr); sys.exit(1)
-    BINGX_NETWORKS=bingx_networks() if "bingx" in books else {}
+    if REQUIRE_CONFIRMED_NETWORK:
+        BINGX_NETWORKS=bingx_networks() if "bingx" in books else {}
+    else:
+        BINGX_NETWORKS={}
+        print(f"CEX deposit/withdraw availability not checked; unknown withdrawal fee estimate=${UNKNOWN_CEX_WITHDRAW_FEE_USD:.2f} USDT")
     load_coingecko()
 
     volume={}
@@ -598,7 +629,9 @@ def main() -> None:
     def search(symbol: str):
         if time.monotonic()-started_at>BUDGET_MIN*60:return symbol,None,False
         try:return symbol,dex_pools(symbol),True
-        except Exception as exc: print(f"DEX lookup skipped {symbol} ({type(exc).__name__})",file=sys.stderr); return symbol,None,True
+        except Exception as exc:
+            detail = str(exc) if isinstance(exc, RuntimeError) and str(exc).startswith("DexScreener ") else type(exc).__name__
+            print(f"DEX lookup skipped {symbol} ({detail})",file=sys.stderr); return symbol,None,True
     with ThreadPoolExecutor(max_workers=THREADS) as pool:
         for symbol,result,was_started in pool.map(search,todo):
             if not was_started: deferred+=1; break

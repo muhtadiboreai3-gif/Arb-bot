@@ -76,7 +76,9 @@ jobs:
           MEME_MIN_AGE_H: ${{ vars.MEME_MIN_AGE_H }}
           MEME_MIN_TXNS: ${{ vars.MEME_MIN_TXNS }}
           MEME_EXTRA_SLIPPAGE_PCT: ${{ vars.MEME_EXTRA_SLIPPAGE_PCT }}
-          WALLET_CONFIRM: ${{ vars.WALLET_CONFIRM }}
+          WALLET_CONFIRM: "1"
+          REQUIRE_CONFIRMED_NETWORK: "0"
+          UNKNOWN_CEX_WITHDRAW_FEE_USD: "1.0"
           WALLET_MAX_CHECKS: ${{ vars.WALLET_MAX_CHECKS }}
           MAX_SYMBOLS: ${{ vars.MAX_SYMBOLS }}
           MAX_ALERTS: ${{ vars.MAX_ALERTS }}
