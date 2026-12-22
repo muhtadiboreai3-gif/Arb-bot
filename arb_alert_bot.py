@@ -1,0 +1,661 @@
+#!/usr/bin/env python3
+"""arb-alert v5: read-only CEX↔DEX arbitrage alerts.
+
+Not universal coverage: CCXT capabilities vary by exchange; DexScreener indexes only
+supported pairs/chains; CoinGecko only verifies listed contracts; Kyber quotes only
+configured supported EVM chains. No trade, signing, or transfer methods are implemented.
+Telegram notification content is deliberately limited to the coin ticker.
+"""
+from __future__ import annotations
+import hashlib, hmac, json, os, re, sys, time, threading
+from concurrent.futures import ThreadPoolExecutor
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+import requests
+try:
+    import ccxt
+except ImportError:
+    ccxt = None
+
+
+def env(name: str, default: str = "") -> str:
+    value = os.getenv(name)
+    return value.strip() if value and value.strip() else str(default)
+
+
+def envf(name: str, default: float) -> float:
+    try: return float(env(name, str(default)))
+    except (TypeError, ValueError): return float(default)
+
+
+def json_env(name: str, default: Any) -> Any:
+    raw = os.getenv(name, "").strip()
+    if not raw: return default
+    try: return json.loads(raw)
+    except (TypeError, json.JSONDecodeError):
+        print(f"invalid JSON in {name}; safe defaults used", file=sys.stderr)
+        return default
+
+
+# KyberSwap Aggregator-supported EVM routes; add chains only with explicit config.
+DEFAULT_CHAIN_CONFIG = {
+    "bsc": {"name":"BSC", "dex_chain_id":"bsc", "coingecko_platform_id":"binance-smart-chain", "kyber_chain":"bsc", "rpc":"https://bsc-dataseed.binance.org", "stable_address":"0x55d398326f99059fF775485246999027B3197955", "stable_decimals":18},
+    "base": {"name":"Base", "dex_chain_id":"base", "coingecko_platform_id":"base", "kyber_chain":"base", "rpc":"https://mainnet.base.org", "stable_address":"0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", "stable_decimals":6},
+    "polygon": {"name":"Polygon", "dex_chain_id":"polygon", "coingecko_platform_id":"polygon-pos", "kyber_chain":"polygon", "rpc":"https://polygon-rpc.com", "stable_address":"0xc2132D05D31c914a87C6611C10748AEb04B58e8F", "stable_decimals":6},
+    "arbitrum": {"name":"Arbitrum", "dex_chain_id":"arbitrum", "coingecko_platform_id":"arbitrum-one", "kyber_chain":"arbitrum", "rpc":"https://arb1.arbitrum.io/rpc", "stable_address":"0xFd086bC7CD5C481DCC9C85EBE478A1C0b69FCbb9", "stable_decimals":6},
+    "optimism": {"name":"Optimism", "dex_chain_id":"optimism", "coingecko_platform_id":"optimistic-ethereum", "kyber_chain":"optimism", "rpc":"https://mainnet.optimism.io", "stable_address":"0x94b008aA00579c1307B0EF2c499aD98a8ce58e58", "stable_decimals":6},
+    "avalanche": {"name":"Avalanche", "dex_chain_id":"avalanche", "coingecko_platform_id":"avalanche", "kyber_chain":"avalanche", "rpc":"https://api.avax.network/ext/bc/C/rpc", "stable_address":"0x9702230A8Ea53601f5cD2dc00fDBc13d4dF4A8c7", "stable_decimals":6},
+    "ethereum": {"name":"Ethereum", "dex_chain_id":"ethereum", "coingecko_platform_id":"ethereum", "kyber_chain":"ethereum", "rpc":"https://ethereum-rpc.publicnode.com", "stable_address":"0xdAC17F958D2ee523a2206206994597C13D831ec7", "stable_decimals":6},
+    "linea": {"name":"Linea", "dex_chain_id":"linea", "coingecko_platform_id":"linea", "kyber_chain":"linea", "rpc":"https://rpc.linea.build", "stable_address":"0xA219439258ca9da29E9Cc4cE5596924745e12B93", "stable_decimals":6},
+}
+CHAIN_CONFIG = {key: dict(value) for key, value in DEFAULT_CHAIN_CONFIG.items()}
+_custom_chains = json_env("CHAIN_CONFIG_JSON", {})
+if isinstance(_custom_chains, dict):
+    for key, value in _custom_chains.items():
+        if isinstance(value, dict):
+            name = str(key).strip().lower()
+            CHAIN_CONFIG[name] = {**CHAIN_CONFIG.get(name, {}), **value}
+CHAINS = [x.strip().lower() for x in env("CHAINS", ",".join(DEFAULT_CHAIN_CONFIG)).split(",") if x.strip()]
+unknown_chains = [x for x in CHAINS if x not in CHAIN_CONFIG]
+if unknown_chains: print("chains missing CHAIN_CONFIG_JSON:", ",".join(unknown_chains), file=sys.stderr)
+CHAINS = [x for x in CHAINS if x in CHAIN_CONFIG]
+
+EXCHANGES = [x.strip().lower() for x in env("EXCHANGES", "bingx,binance,bybit,okx,kucoin,gate,lbank,kraken,coinbase").split(",") if x.strip()]
+QUOTES = {x.strip().upper() for x in env("QUOTE_CURRENCIES", "USDT").split(",") if x.strip()}
+TRADE_SIZE = envf("TRADE_SIZE", 10)
+DEFAULT_CEX_FEE = envf("DEFAULT_CEX_FEE_PCT", 0.1)
+FEES = {x: envf(f"{x.upper()}_FEE_PCT", DEFAULT_CEX_FEE) for x in EXCHANGES}
+DEX_FEE, SLIPPAGE = envf("DEX_FEE_PCT", .25), envf("SLIPPAGE_PCT", .5)
+EXTRA_COST, ETH_GAS_MULT = envf("EXTRA_COST_USDT", .5), envf("GAS_ETHEREUM_MULT", 6)
+MIN_NET, MAX_SPREAD = envf("MIN_NET_PCT", 5), envf("MAX_SPREAD_PCT", 30)
+MIN_LIQ, MIN_VOL = envf("MIN_LIQUIDITY_USD", 20000), envf("MIN_DEX_VOLUME_24H", 10000)
+MIN_CEX_VOL, MIN_TXNS = envf("MIN_CEX_VOLUME_24H", 50000), int(envf("MIN_TXNS_24H", 100))
+MIN_AGE_H = envf("MIN_AGE_HOURS", 24)
+MEME_MODE = env("MEME_MODE", "0") == "1"
+MEME_MIN_LIQ, MEME_MIN_VOL = envf("MEME_MIN_LIQ_USD", 20000), envf("MEME_MIN_VOL_USD", 15000)
+MEME_MIN_NET, MEME_MIN_AGE_H = envf("MEME_MIN_NET_PCT", 8), envf("MEME_MIN_AGE_H", 72)
+MEME_MIN_TXNS, MEME_SLIPPAGE = int(envf("MEME_MIN_TXNS", 200)), envf("MEME_EXTRA_SLIPPAGE_PCT", 2)
+WALLET_CONFIRM = env("WALLET_CONFIRM", "1") == "1"
+WALLET_MAX = max(0, int(envf("WALLET_MAX_CHECKS", 25)))
+SKIP_AMBIGUOUS = env("SKIP_AMBIGUOUS", "1") == "1"
+AMBIG_MIN_LIQ = envf("AMBIG_MIN_LIQ_USD", 5000)
+MAX_SYMBOLS = max(0, int(envf("MAX_SYMBOLS", 0)))  # 0 means rotate through all detected symbols.
+MAX_ALERTS = max(1, int(envf("MAX_ALERTS", 15)))
+MAX_MARKETS_PER_EXCHANGE = max(1, int(envf("MAX_MARKETS_PER_EXCHANGE", 2500)))
+BUDGET_MIN, COOLDOWN_MIN = max(1, envf("RUN_BUDGET_MIN", 4)), envf("COOLDOWN_MIN", 60)
+NEG_CACHE_H, THREADS = envf("NO_DEX_CACHE_HOURS", 6), max(1, int(envf("THREADS", 6)))
+DIAG_EVERY_MIN = envf("DIAG_EVERY_MIN", 0)
+BLOCKLIST = {x.strip().upper() for x in env("BLOCKLIST", "USDT,USDC,BUSD,DAI,TUSD,USDP,FDUSD").split(",") if x.strip()}
+
+BINGX = "https://open-api.bingx.com"
+DEXS_SEARCH = "https://api.dexscreener.com/latest/dex/search"
+CG_BASE = env("COINGECKO_API_BASE", "https://api.coingecko.com/api/v3").rstrip("/")
+KYBER_BASE = env("KYBER_API_BASE", "https://aggregator-api.kyberswap.com").rstrip("/")
+STATE_FILE = Path(env("STATE_FILE", "state.json"))
+TG_TOKEN, TG_CHAT = os.getenv("TELEGRAM_TOKEN", "").strip(), os.getenv("TELEGRAM_CHAT_ID", "").strip()
+BINGX_KEY, BINGX_SECRET = os.getenv("BINGX_API_KEY", "").strip(), os.getenv("BINGX_API_SECRET", "").strip()
+CG_KEY, KYBER_KEY = os.getenv("COINGECKO_API_KEY", "").strip(), os.getenv("KYBER_API_KEY", "").strip()
+CEX_CREDENTIALS = json_env("EXCHANGE_CREDENTIALS_JSON", {})
+if not isinstance(CEX_CREDENTIALS, dict): CEX_CREDENTIALS = {}
+MULTI = re.compile(r"^(1000000|100000|10000|1000|1M)([A-Z][A-Z0-9]*)$")
+MULTS = {"1000000":1e6, "100000":1e5, "10000":1e4, "1000":1e3, "1M":1e6}
+EVM_ADDRESS = re.compile(r"^0x[a-fA-F0-9]{40}$")
+
+
+class Limiter:
+    def __init__(self, rate: float): self.delay, self.next, self.lock = 1 / rate, 0.0, threading.Lock()
+    def wait(self):
+        with self.lock:
+            now = time.monotonic(); delay = max(0.0, self.next - now); self.next = max(now, self.next) + self.delay
+        if delay: time.sleep(delay)
+
+LIMITER_DEX, LIMITER_CG, LIMITER_KYBER = Limiter(4.5), Limiter(.4), Limiter(2.5)
+
+
+def num(value: Any) -> float:
+    try: return float(value)
+    except (TypeError, ValueError, OverflowError): return 0.0
+
+
+def flag(value: Any) -> bool | None:
+    if value is None: return None
+    if isinstance(value, bool): return value
+    text = str(value).strip().lower()
+    if text in {"true", "1", "yes", "enabled", "enable", "open"}: return True
+    if text in {"false", "0", "no", "disabled", "disable", "closed"}: return False
+    return None
+
+
+def http_json(method: str, url: str, **kwargs) -> dict:
+    for attempt in range(3):
+        response = requests.request(method, url, **kwargs)
+        if (response.status_code == 429 or response.status_code >= 500) and attempt < 2:
+            time.sleep(2 ** (attempt + 1)); continue
+        response.raise_for_status()
+        result = response.json()
+        if not isinstance(result, dict): raise ValueError("unexpected API response")
+        return result
+    raise RuntimeError("API retries exhausted")
+
+
+def split_multiplier(symbol: str) -> tuple[str, float]:
+    m = MULTI.match(symbol.upper())
+    return (m.group(2), MULTS[m.group(1)]) if m else (symbol.upper(), 1.0)
+
+
+def contract(address: Any) -> str:
+    value = str(address or "").strip()
+    return value.lower() if EVM_ADDRESS.fullmatch(value) else ""
+
+
+def gas_cost(chain: str) -> float:
+    return EXTRA_COST * (ETH_GAS_MULT if chain == "ethereum" else 1)
+
+
+# Normalize exchange network labels. Unknown or ambiguous aliases are not guessed.
+NETWORKS = {
+ "bsc": {"bsc","bep20","bep-20","bnb smart chain","binance smart chain","bnb chain"},
+ "ethereum": {"ethereum","erc20","erc-20","eth","ethereum mainnet"},
+ "polygon": {"polygon","polygon pos","polygon-pos","matic","matic mainnet"},
+ "arbitrum": {"arbitrum","arbitrum one","arbitrum-one","arb"},
+ "optimism": {"optimism","optimism mainnet","op","op mainnet"},
+ "avalanche": {"avalanche","avalanche c-chain","avax c-chain","avaxc","avax"},
+ "base": {"base","base mainnet"}, "linea": {"linea","linea mainnet"},
+}
+
+def net_to_chain(value: Any) -> str | None:
+    raw = re.sub(r"\s+", " ", str(value or "").strip().lower().replace("_", " ").replace("-", " "))
+    for chain, cfg in CHAIN_CONFIG.items():
+        aliases = {chain, str(cfg.get("dex_chain_id", chain)).lower()}
+        aliases.update(str(a).lower() for a in cfg.get("network_aliases", []) if a)
+        aliases.update(NETWORKS.get(chain, set()))
+        normalized = {re.sub(r"\s+", " ", x.replace("-", " ")).strip() for x in aliases}
+        if raw in normalized: return chain
+        if any(len(alias) >= 5 and alias in raw for alias in normalized): return chain
+    return None
+
+
+# -------------------- CCXT CEX market adapters --------------------
+def cap(exchange: Any, method: str) -> bool:
+    value = (getattr(exchange, "has", {}) or {}).get(method)
+    return value is True or value == "emulated"
+
+
+def exchange_id(requested: str) -> str:
+    if ccxt is None: return requested
+    known = set(getattr(ccxt, "exchanges", []))
+    aliases = {"gateio":"gate", "coinbaseadvanced":"coinbase"}
+    if requested in known: return requested
+    return aliases.get(requested, requested) if aliases.get(requested, requested) in known else requested
+
+
+def create_exchange(requested: str):
+    if ccxt is None: raise RuntimeError("install ccxt")
+    eid = exchange_id(requested)
+    constructor = getattr(ccxt, eid, None)
+    if constructor is None: raise ValueError("exchange ID not in installed CCXT")
+    params = {"enableRateLimit": True, "timeout": 25000}
+    creds = CEX_CREDENTIALS.get(requested, CEX_CREDENTIALS.get(eid, {}))
+    if isinstance(creds, dict): params.update(creds)
+    if eid == "bingx":
+        params.setdefault("apiKey", BINGX_KEY); params.setdefault("secret", BINGX_SECRET)
+    return eid, constructor(params)
+
+
+def spot_symbols(exchange: Any) -> list[str]:
+    symbols = []
+    for pair, market in (getattr(exchange, "markets", {}) or {}).items():
+        if not isinstance(market, dict) or market.get("active") is False or market.get("spot") is False: continue
+        if market.get("type") not in (None, "spot") or ":" in str(pair): continue
+        if str(market.get("quote") or "").upper() not in QUOTES: continue
+        if market.get("base") and market.get("quote"): symbols.append(pair)
+    return symbols
+
+
+def get_tickers(exchange: Any, symbols: list[str]) -> dict:
+    if cap(exchange, "fetchTickers"):
+        try:
+            found = {}
+            for offset in range(0, len(symbols), 100):
+                found.update(exchange.fetch_tickers(symbols[offset:offset+100]) or {})
+            return found
+        except TypeError:
+            try: return exchange.fetch_tickers() or {}
+            except Exception as exc: print(f"{exchange.id} bulk ticker failed ({type(exc).__name__})", file=sys.stderr)
+        except Exception as exc:
+            print(f"{exchange.id} bulk ticker failed ({type(exc).__name__})", file=sys.stderr)
+            try:
+                found = exchange.fetch_tickers()
+                if isinstance(found, dict) and found: return found
+            except Exception: pass
+    found = {}
+    if cap(exchange, "fetchTicker"):
+        for pair in symbols[:MAX_MARKETS_PER_EXCHANGE]:
+            try: found[pair] = exchange.fetch_ticker(pair)
+            except Exception as exc: print(f"{exchange.id} ticker skipped ({type(exc).__name__})", file=sys.stderr)
+    return found
+
+
+def fetch_exchange(requested: str):
+    eid, exchange = create_exchange(requested)
+    exchange.load_markets()
+    symbols = spot_symbols(exchange)
+    tickers = get_tickers(exchange, symbols) if symbols else {}
+    result = {}
+    for pair, ticker in tickers.items():
+        if not isinstance(ticker, dict): continue
+        market = (getattr(exchange, "markets", {}) or {}).get(pair, {})
+        if not market or market.get("spot") is False or market.get("type") not in (None, "spot"): continue
+        if str(market.get("quote") or "").upper() not in QUOTES or ":" in str(pair): continue
+        base = str(market.get("base") or ticker.get("base") or "").upper()
+        bid, ask, last = num(ticker.get("bid")), num(ticker.get("ask")), num(ticker.get("last"))
+        volume = num(ticker.get("quoteVolume"))
+        if volume <= 0 and num(ticker.get("baseVolume")) > 0 and last > 0: volume = num(ticker.get("baseVolume")) * last
+        if not base or bid <= 0 or ask <= 0 or ask < bid or volume <= 0: continue
+        if volume > result.get(base, (0,0,0,True,""))[2]: result[base] = (bid, ask, volume, True, pair)
+    return eid, exchange, result
+
+
+def orderbook_prices(exchange: Any, pair: str) -> tuple[float,float] | None:
+    """Return size-weighted bid/ask prices only if the book can fill TRADE_SIZE."""
+    if not cap(exchange, "fetchOrderBook") or TRADE_SIZE <= 0: return None
+    try:
+        book = exchange.fetch_order_book(pair, limit=20)
+    except Exception as exc:
+        print(f"{exchange.id} order book unavailable ({type(exc).__name__})", file=sys.stderr)
+        return None
+    def vwap(levels):
+        remaining, base_filled = TRADE_SIZE, 0.0
+        for level in levels or []:
+            if len(level) < 2: continue
+            price, quantity = num(level[0]), num(level[1])
+            if price <= 0 or quantity <= 0: continue
+            take_quote = min(remaining, price * quantity)
+            base_filled += take_quote / price
+            remaining -= take_quote
+            if remaining <= max(1e-8, TRADE_SIZE * 1e-8): break
+        if remaining > max(1e-8, TRADE_SIZE * 1e-8) or base_filled <= 0: return 0.0
+        return TRADE_SIZE / base_filled
+    bid, ask = vwap(book.get("bids")), vwap(book.get("asks"))
+    return (bid, ask) if bid > 0 and ask > 0 and ask >= bid else None
+
+
+def load_currencies(exchange_id: str, exchange) -> dict:
+    currencies = getattr(exchange, "currencies", {}) or {}
+    if cap(exchange, "fetchCurrencies"):
+        try:
+            response = exchange.fetch_currencies()
+            if isinstance(response, dict) and response: currencies = response
+        except Exception as exc: print(f"{exchange_id} funding metadata unavailable ({type(exc).__name__})", file=sys.stderr)
+    return currencies if isinstance(currencies, dict) else {}
+
+
+def cex_fee_pct(exchange: str) -> float:
+    # CCXT renamed Gate.io's ID to "gate"; honor either configuration spelling.
+    aliases = {"gate": "gateio"}
+    return FEES.get(exchange, FEES.get(aliases.get(exchange, ""), DEFAULT_CEX_FEE))
+
+
+# BingX's signed capital configuration returns explicit deposit/withdraw flags and contract addresses.
+BINGX = "https://open-api.bingx.com"
+BINGX_KEY, BINGX_SECRET = os.getenv("BINGX_API_KEY", "").strip(), os.getenv("BINGX_API_SECRET", "").strip()
+BINGX_NETWORKS: dict[str, dict] = {}
+
+def bingx_networks() -> dict[str, dict]:
+    if not BINGX_KEY or not BINGX_SECRET:
+        print("BingX funding checks unavailable: capital-config API credentials required")
+        return {}
+    try:
+        ts = int(time.time() * 1000); query = f"recvWindow=5000&timestamp={ts}"
+        signature = hmac.new(BINGX_SECRET.encode(), query.encode(), hashlib.sha256).hexdigest()
+        response = requests.get(f"{BINGX}/openApi/wallets/v1/capital/config/getall?{query}&signature={signature}",
+                                headers={"X-BX-APIKEY": BINGX_KEY}, timeout=30)
+        response.raise_for_status(); body = response.json()
+        if body.get("code") not in (0, "0", None): return {}
+        out = {}
+        for coin in body.get("data") or []:
+            symbol = str(coin.get("coin") or coin.get("name") or "").upper(); records = {}
+            for row in coin.get("networkList") or []:
+                chain = net_to_chain(row.get("network") or row.get("name"))
+                if chain:
+                    records[chain] = {"chain":chain,"dep":flag(row.get("depositEnable")),"wd":flag(row.get("withdrawEnable")),
+                                      "contract":contract(row.get("contractAddress")),"fee":num(row.get("withdrawFee")),
+                                      "fee_asset":symbol,"min_deposit":num(row.get("depositMin")),"min_withdraw":num(row.get("withdrawMin"))}
+            if symbol and records: out[symbol] = records
+        print(f"BingX network records: {len(out)} currencies")
+        return out
+    except Exception as exc:
+        print(f"BingX network metadata failed ({type(exc).__name__})", file=sys.stderr); return {}
+
+
+def find_contract(payload: Any, depth: int = 0) -> str:
+    if depth > 4: return ""
+    if isinstance(payload, dict):
+        for key in ("contractAddress","contract_address","tokenAddress","token_address","contract","address"):
+            value = contract(payload.get(key))
+            if value: return value
+        for key in ("info","networkList","networks","network","chain"):
+            value = find_contract(payload.get(key), depth+1)
+            if value: return value
+    elif isinstance(payload, list):
+        for item in payload:
+            value = find_contract(item, depth+1)
+            if value: return value
+    return ""
+
+
+def cex_network_records(currency: dict, symbol: str) -> list[dict]:
+    raw = currency.get("networks")
+    info = currency.get("info")
+    if not raw and isinstance(info, dict): raw = info.get("networkList") or info.get("networks") or info.get("chains")
+    pairs = list(enumerate(raw)) if isinstance(raw, list) else list(raw.items()) if isinstance(raw, dict) else []
+    out = []
+    for key, row in pairs:
+        if not isinstance(row, dict): continue
+        chain = net_to_chain(row.get("network") or row.get("id") or row.get("name") or key)
+        if not chain: continue
+        dep = flag(row.get("deposit", row.get("depositEnable", row.get("canDeposit"))))
+        wd = flag(row.get("withdraw", row.get("withdrawEnable", row.get("canDraw"))))
+        fee = num(row.get("fee", row.get("withdrawFee", row.get("withdrawFeeRate", 0))))
+        fee_asset = str(row.get("feeAssetCode") or row.get("feeCode") or row.get("feeCurrency") or symbol).upper()
+        out.append({"chain":chain,"dep":dep,"wd":wd,"contract":find_contract(row),"fee":fee,"fee_asset":fee_asset,
+                    "min_deposit":num(row.get("minDeposit",row.get("depositMin"))),
+                    "min_withdraw":num(row.get("withdrawMin",row.get("minLimit")))})
+    return out
+
+
+def verify_network(exchange_id: str, currencies: dict, symbol: str, chain: str, direction: str,
+                   dex_address: str, ask: float) -> dict | None:
+    base_symbol, _ = split_multiplier(symbol)
+    if exchange_id == "bingx":
+        records = [BINGX_NETWORKS.get(symbol, {}).get(chain) or BINGX_NETWORKS.get(base_symbol, {}).get(chain)]
+    else:
+        currency = next((val for key,val in currencies.items() if str(key).upper() in {symbol.upper(),base_symbol.upper()}), None)
+        records = cex_network_records(currency, base_symbol) if isinstance(currency, dict) else []
+        records = [r for r in records if r["chain"] == chain]
+    for row in records:
+        if not row: continue
+        enabled = row.get("dep") if direction == "dex2cex" else row.get("wd")
+        if enabled is not True: continue  # unknown is never confirmation
+        if not row.get("contract") or row["contract"] != contract(dex_address): continue
+        fee_usd = 0.0
+        fee = num(row.get("fee")) if direction == "cex2dex" else 0.0
+        asset = str(row.get("fee_asset") or base_symbol).upper()
+        if fee > 0:
+            if asset in {symbol.upper(),base_symbol.upper()}: fee_usd = fee * ask
+            elif asset in QUOTES: fee_usd = fee
+            else: continue  # fee asset cannot safely be valued
+        return {"fee_usd":fee_usd,"match":True,"min_deposit":num(row.get("min_deposit")),"min_withdraw":num(row.get("min_withdraw"))}
+    return None
+
+
+# -------------------- Contract identity from CoinGecko --------------------
+CG_PLATFORM = {"binance-smart-chain":"bsc","base":"base","polygon-pos":"polygon","arbitrum-one":"arbitrum",
+               "optimistic-ethereum":"optimism","avalanche":"avalanche","ethereum":"ethereum","linea":"linea"}
+for chain,cfg in CHAIN_CONFIG.items():
+    platform = str(cfg.get("coingecko_platform_id") or "").strip()
+    if platform: CG_PLATFORM[platform] = chain
+CG_INDEX: dict[tuple[str,str],list[tuple[str,str,str]]] = {}
+CG_SYMBOLS: set[str] = set()
+CG_READY = False
+
+def load_coingecko() -> None:
+    global CG_READY
+    headers = {"User-Agent":"arb-alert/5.0"}
+    key = os.getenv("COINGECKO_API_KEY", "").strip()
+    if key: headers["x-cg-pro-api-key" if "pro-api.coingecko.com" in CG_BASE else "x-cg-demo-api-key"] = key
+    for attempt in range(3):
+        try:
+            LIMITER_CG.wait()
+            response = requests.get(f"{CG_BASE}/coins/list", params={"include_platform":"true"}, headers=headers, timeout=90)
+            if response.status_code == 429: time.sleep(15*(attempt+1)); continue
+            response.raise_for_status()
+            for coin_data in response.json():
+                symbol = str(coin_data.get("symbol") or "").upper()
+                if symbol: CG_SYMBOLS.add(symbol)
+                for platform,address in (coin_data.get("platforms") or {}).items():
+                    chain, addr = CG_PLATFORM.get(platform), contract(address)
+                    if chain and addr:
+                        CG_INDEX.setdefault((chain,addr),[]).append((str(coin_data.get("id") or ""),symbol,str(coin_data.get("name") or "")))
+            CG_READY = True; print(f"CoinGecko contract records: {len(CG_INDEX)}"); return
+        except Exception as exc: print(f"CoinGecko identity list failed ({type(exc).__name__})", file=sys.stderr)
+    print("CoinGecko unavailable; contract-based alerts suppressed", file=sys.stderr)
+
+
+def contract_is_verified(chain: str, address: str, symbol: str) -> bool:
+    if not CG_READY: return False
+    matches = CG_INDEX.get((chain,contract(address)),[])
+    symbols = {row[1] for row in matches if row[1]}
+    return symbol.upper() in symbols and len(symbols) == 1
+
+
+# -------------------- DexScreener pool discovery --------------------
+def dex_pools(symbol: str) -> dict[str,dict]:
+    data = None
+    for attempt in range(3):
+        LIMITER_DEX.wait()
+        response = requests.get(DEXS_SEARCH,params={"q":symbol},headers={"User-Agent":"arb-alert/5.0"},timeout=25)
+        if response.status_code == 429: time.sleep(4*(attempt+1)); continue
+        response.raise_for_status(); data = response.json(); break
+    if data is None: raise RuntimeError("DexScreener rate limited")
+    by_chain: dict[str,dict[str,dict]] = {}
+    for pair in data.get("pairs") or []:
+        dex_chain = str(pair.get("chainId") or "").lower()
+        chain = next((c for c,cfg in CHAIN_CONFIG.items() if str(cfg.get("dex_chain_id",c)).lower()==dex_chain),None)
+        if chain not in CHAINS: continue
+        token = pair.get("baseToken") or {}
+        if str(token.get("symbol") or "").upper() != symbol.upper(): continue
+        address, price = contract(token.get("address")), num(pair.get("priceUsd"))
+        liq = num((pair.get("liquidity") or {}).get("usd"))
+        if not address or price<=0 or liq<=0: continue
+        tx = (pair.get("txns") or {}).get("h24") or {}; created = num(pair.get("pairCreatedAt"))
+        record = {"price":price,"liq":liq,"vol":num((pair.get("volume") or {}).get("h24")),
+                  "txn":num(tx.get("buys"))+num(tx.get("sells")),
+                  "age_h":max(0,(time.time()*1000-created)/3.6e6) if created else 0,
+                  "dex":str(pair.get("dexId") or ""),"url":str(pair.get("url") or ""),"addr":address}
+        group=by_chain.setdefault(chain,{})
+        if address not in group or liq>group[address]["liq"]: group[address]=record
+    out={}
+    for chain,records in by_chain.items():
+        ranked=sorted(records.values(),key=lambda r:(not contract_is_verified(chain,r["addr"],symbol),-r["liq"]))
+        best=ranked[0]; verified=[r for r in ranked if contract_is_verified(chain,r["addr"],symbol)]
+        best["ambiguous"] = len(verified)>1 and verified[1]["liq"]>=max(AMBIG_MIN_LIQ,.25*verified[0]["liq"])
+        out[chain]=best
+    return out
+
+
+def pool_tier(pool: dict) -> str | None:
+    if pool["liq"]>=MIN_LIQ and pool["vol"]>=MIN_VOL and pool["txn"]>=MIN_TXNS and pool["age_h"]>=MIN_AGE_H: return "normal"
+    if MEME_MODE and pool["liq"]>=MEME_MIN_LIQ and pool["vol"]>=MEME_MIN_VOL and pool["txn"]>=MEME_MIN_TXNS and pool["age_h"]>=MEME_MIN_AGE_H: return "risky"
+    return None
+
+
+def estimate_net(direction: str, ex: str, bid: float, ask: float, dex_price: float, liq: float,
+                 risky: bool, costs: float) -> float:
+    if liq<=0 or TRADE_SIZE<=0: return -100
+    impact=2*TRADE_SIZE/liq*100; slip=(SLIPPAGE+impact+(MEME_SLIPPAGE if risky else 0))/100
+    fee=cex_fee_pct(ex)/100
+    if direction=="dex2cex": gross=bid*(1-fee)/(dex_price*(1+slip)*(1+DEX_FEE/100))-1
+    else: gross=dex_price*(1-slip)*(1-DEX_FEE/100)/(ask*(1+fee))-1
+    return gross*100-costs/TRADE_SIZE*100
+
+
+# -------------------- Actual read-only route quote --------------------
+DECIMALS_CACHE: dict[tuple[str,str],int] = {}
+
+def token_decimals(chain: str,address: str) -> int:
+    key=(chain,address.lower())
+    if key not in DECIMALS_CACHE:
+        response=http_json("POST",str(CHAIN_CONFIG[chain]["rpc"]),json={"jsonrpc":"2.0","id":1,"method":"eth_call","params":[{"to":address,"data":"0x313ce567"},"latest"]},timeout=20)
+        value=response.get("result")
+        if not isinstance(value,str) or not value.startswith("0x"): raise ValueError("token decimals unavailable")
+        decimals=int(value,16)
+        if not 0<=decimals<=36: raise ValueError("invalid token decimals")
+        DECIMALS_CACHE[key]=decimals
+    return DECIMALS_CACHE[key]
+
+
+def kyber_quote(chain: str,token_in: str,token_out: str,amount: int) -> tuple[int,float]:
+    kyber_chain=str(CHAIN_CONFIG[chain].get("kyber_chain") or "")
+    if not kyber_chain: raise ValueError("KyberSwap chain not configured")
+    headers={"x-client-id":"arb-alert","User-Agent":"arb-alert/5.0"}
+    if KYBER_KEY: headers["X-Api-Key"]=KYBER_KEY
+    LIMITER_KYBER.wait()
+    data=http_json("GET",f"{KYBER_BASE}/{kyber_chain}/api/v1/routes",params={"tokenIn":token_in,"tokenOut":token_out,"amountIn":str(amount)},headers=headers,timeout=25)
+    route=(data.get("data") or {}).get("routeSummary") or {}; out=route.get("amountOut")
+    if not out: raise ValueError("no KyberSwap route")
+    cost=num(route.get("gasUsd"))+num(route.get("additionalCostUsd"))
+    return int(out),cost
+
+
+def confirmed_net(direction: str,exchange: str,symbol: str,chain: str,pool: dict,bid: float,ask: float,extra: float) -> float:
+    cfg=CHAIN_CONFIG[chain]; stable=contract(cfg.get("stable_address"))
+    if not stable: raise ValueError("stable asset contract missing")
+    stable_dec=int(cfg.get("stable_decimals",6)); addr=pool["addr"]; decimals=token_decimals(chain,addr)
+    _,multiplier=split_multiplier(symbol); fee=cex_fee_pct(exchange)/100
+    if direction=="dex2cex":
+        out,route_cost=kyber_quote(chain,stable,addr,int(Decimal(str(TRADE_SIZE))*Decimal(10)**stable_dec))
+        usd=(out/(10**decimals)/multiplier)*bid*(1-fee)
+    else:
+        amount=TRADE_SIZE/ask*(1-fee)*multiplier
+        out,route_cost=kyber_quote(chain,addr,stable,int(Decimal(str(amount))*Decimal(10)**decimals))
+        usd=out/(10**stable_dec)
+    network_cost=max(gas_cost(chain),route_cost)
+    safety=SLIPPAGE+(MEME_SLIPPAGE if pool.get("risky") else 0)
+    return (usd/TRADE_SIZE-1)*100-(extra+network_cost)/TRADE_SIZE*100-safety
+
+
+# -------------------- Telegram/state --------------------
+def load_state() -> dict:
+    try:
+        value=json.loads(STATE_FILE.read_text(encoding="utf-8")); return value if isinstance(value,dict) else {}
+    except Exception: return {}
+
+
+def save_state(state: dict) -> None:
+    tmp=STATE_FILE.with_suffix(STATE_FILE.suffix+".tmp")
+    tmp.write_text(json.dumps(state,ensure_ascii=False),encoding="utf-8"); tmp.replace(STATE_FILE)
+
+
+def send_tickers(symbols: list[str]) -> None:
+    text="\n".join(symbols)  # Telegram alert payload is ticker-only, by user preference.
+    if not text: return
+    if not TG_TOKEN or not TG_CHAT:
+        print(text); return
+    try:
+        response=requests.post(f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage",json={"chat_id":TG_CHAT,"text":text,"disable_web_page_preview":True},timeout=20)
+        if not response.ok: print(f"Telegram send failed: HTTP {response.status_code}",file=sys.stderr)
+    except Exception as exc: print(f"Telegram send failed ({type(exc).__name__})",file=sys.stderr)
+
+
+def verify_wallet(alerts: list[tuple]) -> list[tuple]:
+    confirmed=[]
+    for row in sorted(alerts,key=lambda item:-item[0])[:WALLET_MAX]:
+        rough,symbol,ex,chain,direction,bid,ask,exact,dex_price,pool,risky,network=row
+        if not CHAIN_CONFIG.get(chain,{}).get("kyber_chain"): continue
+        pool["risky"]=risky
+        extra=network.get("fee_usd",0) if direction=="cex2dex" else 0
+        try: actual=confirmed_net(direction,ex,symbol,chain,pool,bid,ask,extra)
+        except Exception as exc:
+            print(f"route quote failed {symbol}/{chain} ({type(exc).__name__})",file=sys.stderr); continue
+        threshold=MEME_MIN_NET if risky else MIN_NET
+        if actual>0 and actual>=threshold: confirmed.append((actual,)+row[1:])
+    return confirmed
+
+
+def _rotate(items: list[str],cursor: str) -> list[str]:
+    if not items:return []
+    pos=items.index(cursor)+1 if cursor in items else 0
+    return items[pos:]+items[:pos]
+
+
+def main() -> None:
+    global BINGX_NETWORKS
+    if ccxt is None: print("ccxt missing: pip install ccxt",file=sys.stderr); sys.exit(1)
+    state=load_state(); state.setdefault("cool",{}); state.setdefault("nodex",{})
+    now=time.time(); books={}; exchanges={}; currencies={}
+    for requested in EXCHANGES:
+        try:
+            eid,exchange,market_data=fetch_exchange(requested)
+            if market_data:
+                books[eid]=market_data; exchanges[eid]=exchange; currencies[eid]=load_currencies(eid,exchange)
+        except Exception as exc: print(f"{requested} skipped ({type(exc).__name__})",file=sys.stderr)
+    if not books: print("no active CEX spot markets found",file=sys.stderr); sys.exit(1)
+    BINGX_NETWORKS=bingx_networks() if "bingx" in books else {}
+    load_coingecko()
+
+    volume={}
+    for items in books.values():
+        for symbol,row in items.items(): volume[symbol]=max(volume.get(symbol,0),row[2])
+    symbols=[s for s in sorted(volume,key=volume.get,reverse=True) if s not in BLOCKLIST and split_multiplier(s)[0] not in BLOCKLIST and volume[s]>=MIN_CEX_VOL]
+    if MAX_SYMBOLS: symbols=symbols[:MAX_SYMBOLS]
+    dex_symbols=list(dict.fromkeys(split_multiplier(s)[0] for s in symbols))
+    ordered=_rotate(dex_symbols,str(state.get("scan_cursor","")))
+    todo=[s for s in ordered if now-num(state["nodex"].get(s,0))>NEG_CACHE_H*3600]
+    print(f"spot symbols={len(symbols)} DEX queries={len(todo)} chains={CHAINS}")
+    found={s:{} for s in ordered}; started_at=time.monotonic(); cursor=str(state.get("scan_cursor","")); deferred=0
+    def search(symbol: str):
+        if time.monotonic()-started_at>BUDGET_MIN*60:return symbol,None,False
+        try:return symbol,dex_pools(symbol),True
+        except Exception as exc: print(f"DEX lookup skipped {symbol} ({type(exc).__name__})",file=sys.stderr); return symbol,None,True
+    with ThreadPoolExecutor(max_workers=THREADS) as pool:
+        for symbol,result,was_started in pool.map(search,todo):
+            if not was_started: deferred+=1; break
+            cursor=symbol
+            if result is None:continue
+            found[symbol]=result
+            if not result:state["nodex"][symbol]=now
+    state["scan_cursor"]=cursor
+    for symbol in ordered:
+        if found.get(symbol):state["nodex"].pop(symbol,None)
+    if deferred:print(f"run time budget reached; {deferred} queries deferred")
+
+    candidates=[]; diag={"symbols":len(symbols),"dex_queries":len(todo),"pools":0,"checked":0,"depth_rejected":0,"identity_rejected":0,"network_rejected":0,"quote_confirmed":0}
+    cool={str(k):num(v) for k,v in state["cool"].items()}
+    depth_cache={}
+    for symbol in symbols:
+        if now-cool.get(symbol,0)<COOLDOWN_MIN*60:continue
+        dex_symbol,mult=split_multiplier(symbol)
+        for chain,pool in found.get(dex_symbol,{}).items():
+            diag["pools"]+=1; kind=pool_tier(pool)
+            if not kind or (pool.get("ambiguous") and SKIP_AMBIGUOUS):continue
+            if not contract_is_verified(chain,pool["addr"],dex_symbol):diag["identity_rejected"]+=1;continue
+            pool["risky"]=kind=="risky"; price=pool["price"]*mult; threshold=MEME_MIN_NET if pool["risky"] else MIN_NET
+            for ex,market_data in books.items():
+                quote=market_data.get(symbol)
+                if not quote or quote[2]<MIN_CEX_VOL:continue
+                _,_,_,exact,pair=quote
+                depth_key=(ex,pair)
+                if depth_key not in depth_cache:depth_cache[depth_key]=orderbook_prices(exchanges[ex],pair)
+                depth=depth_cache[depth_key]
+                if not depth:diag["depth_rejected"]+=1;continue
+                bid,ask=depth; spread=abs(price/((bid+ask)/2)-1)*100
+                if MAX_SPREAD>0 and spread>MAX_SPREAD:continue
+                diag["checked"]+=1
+                for direction in ("dex2cex","cex2dex"):
+                    preliminary=estimate_net(direction,ex,bid,ask,price,pool["liq"],pool["risky"],gas_cost(chain))
+                    if preliminary<threshold or preliminary<=0:continue
+                    network=verify_network(ex,currencies.get(ex,{}),symbol,chain,direction,pool["addr"],ask)
+                    if network is None:diag["network_rejected"]+=1;continue
+                    candidates.append((preliminary,symbol,ex,chain,direction,bid,ask,exact,price,pool,pool["risky"],network))
+    if WALLET_CONFIRM:
+        confirmed=verify_wallet(candidates)
+    else:
+        confirmed=[] # never notify based only on a spread estimate.
+    diag["quote_confirmed"]=len(confirmed)
+    by_coin={}
+    for row in confirmed:
+        if row[1] not in by_coin or row[0]>by_coin[row[1]][0]:by_coin[row[1]]=row
+    final=sorted(by_coin.values(),key=lambda row:-row[0])[:MAX_ALERTS]
+    if final:
+        for row in final:state["cool"][row[1]]=now
+        send_tickers([row[1] for row in final])
+    else:print("no verified high-net opportunities")
+    if DIAG_EVERY_MIN>0 and now-num(state.get("last_diag",0))>=DIAG_EVERY_MIN*60-120:
+        state["last_diag"]=now; print("diagnostic:",json.dumps(diag,ensure_ascii=False,sort_keys=True))
+    state["cool"]={k:v for k,v in state["cool"].items() if now-num(v)<86400}
+    state["nodex"]={k:v for k,v in state["nodex"].items() if now-num(v)<NEG_CACHE_H*3600}
+    save_state(state); print(f"done: {len(final)} ticker-only alerts")
+
+if __name__=="__main__":main()

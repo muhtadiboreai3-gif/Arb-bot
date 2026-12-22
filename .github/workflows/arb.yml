@@ -21,46 +21,71 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: pip install requests
-      - name: Restore state
+      - name: Install dependencies
+        run: python -m pip install --upgrade requests ccxt
+      - name: Restore scan state
         uses: actions/cache@v4
         with:
           path: state.json
-          key: arb-state-${{ github.run_id }}
-          restore-keys: arb-state-
-      - name: Run scanner
+          key: arb-state-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            arb-state-
+      - name: Run read-only scanner
         env:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           BINGX_API_KEY: ${{ secrets.BINGX_API_KEY }}
           BINGX_API_SECRET: ${{ secrets.BINGX_API_SECRET }}
-          TRADE_SIZE: ${{ vars.TRADE_SIZE }}
-          MIN_NET_PCT: ${{ vars.MIN_NET_PCT }}
-          EXTRA_COST_USDT: ${{ vars.EXTRA_COST_USDT }}
-          MAX_SPREAD_PCT: ${{ vars.MAX_SPREAD_PCT }}
-          BLOCKLIST: ${{ vars.BLOCKLIST }}
+          EXCHANGE_CREDENTIALS_JSON: ${{ secrets.EXCHANGE_CREDENTIALS_JSON }}
+          COINGECKO_API_KEY: ${{ secrets.COINGECKO_API_KEY }}
+          KYBER_API_KEY: ${{ secrets.KYBER_API_KEY }}
+          COINGECKO_API_BASE: ${{ vars.COINGECKO_API_BASE }}
+          KYBER_API_BASE: ${{ vars.KYBER_API_BASE }}
+          CHAIN_CONFIG_JSON: ${{ vars.CHAIN_CONFIG_JSON }}
           CHAINS: ${{ vars.CHAINS }}
           EXCHANGES: ${{ vars.EXCHANGES }}
-          MEME_MODE: ${{ vars.MEME_MODE }}
-          MEME_MIN_NET_PCT: ${{ vars.MEME_MIN_NET_PCT }}
-          REQUIRE_CONFIRMED_NETWORK: ${{ vars.REQUIRE_CONFIRMED_NETWORK }}
-          PUMP_ALERTS: ${{ vars.PUMP_ALERTS }}
-          PUMP_PCT: ${{ vars.PUMP_PCT }}
-          PUMP_WINDOW_MIN: ${{ vars.PUMP_WINDOW_MIN }}
-          PUMP_TOP: ${{ vars.PUMP_TOP }}
-          PUMP_PCT_1H: ${{ vars.PUMP_PCT_1H }}
-          MOVER_MIN_VOLUME_24H: ${{ vars.MOVER_MIN_VOLUME_24H }}
-          DIGEST_EVERY_MIN: ${{ vars.DIGEST_EVERY_MIN }}
-          LISTING_ALERTS: ${{ vars.LISTING_ALERTS }}
-          DIAG_EVERY_MIN: ${{ vars.DIAG_EVERY_MIN }}
-          CC_ENABLED: ${{ vars.CC_ENABLED }}
-          WALLET_CONFIRM: ${{ vars.WALLET_CONFIRM }}
-          REQUIRE_VERIFIED_CONTRACT: ${{ vars.REQUIRE_VERIFIED_CONTRACT }}
-          CC_ONLY_NO_DEX: ${{ vars.CC_ONLY_NO_DEX }}
-          DD_ENABLED: ${{ vars.DD_ENABLED }}
-          DD_CROSS_ANY: ${{ vars.DD_CROSS_ANY }}
-          DD_DISCOVERY: ${{ vars.DD_DISCOVERY }}
+          QUOTE_CURRENCIES: ${{ vars.QUOTE_CURRENCIES }}
+          TRADE_SIZE: ${{ vars.TRADE_SIZE }}
+          DEFAULT_CEX_FEE_PCT: ${{ vars.DEFAULT_CEX_FEE_PCT }}
+          BINGX_FEE_PCT: ${{ vars.BINGX_FEE_PCT }}
+          BINANCE_FEE_PCT: ${{ vars.BINANCE_FEE_PCT }}
+          BYBIT_FEE_PCT: ${{ vars.BYBIT_FEE_PCT }}
+          OKX_FEE_PCT: ${{ vars.OKX_FEE_PCT }}
+          KUCOIN_FEE_PCT: ${{ vars.KUCOIN_FEE_PCT }}
+          GATE_FEE_PCT: ${{ vars.GATE_FEE_PCT }}
+          GATEIO_FEE_PCT: ${{ vars.GATEIO_FEE_PCT }}
+          LBANK_FEE_PCT: ${{ vars.LBANK_FEE_PCT }}
+          KRAKEN_FEE_PCT: ${{ vars.KRAKEN_FEE_PCT }}
+          COINBASE_FEE_PCT: ${{ vars.COINBASE_FEE_PCT }}
+          DEX_FEE_PCT: ${{ vars.DEX_FEE_PCT }}
+          SLIPPAGE_PCT: ${{ vars.SLIPPAGE_PCT }}
+          EXTRA_COST_USDT: ${{ vars.EXTRA_COST_USDT }}
+          GAS_ETHEREUM_MULT: ${{ vars.GAS_ETHEREUM_MULT }}
+          MIN_NET_PCT: ${{ vars.MIN_NET_PCT }}
+          MAX_SPREAD_PCT: ${{ vars.MAX_SPREAD_PCT }}
           MIN_LIQUIDITY_USD: ${{ vars.MIN_LIQUIDITY_USD }}
           MIN_DEX_VOLUME_24H: ${{ vars.MIN_DEX_VOLUME_24H }}
-          LISTING_EXCHANGES: ${{ vars.LISTING_EXCHANGES }}
-        run: python bot.py
+          MIN_CEX_VOLUME_24H: ${{ vars.MIN_CEX_VOLUME_24H }}
+          MIN_TXNS_24H: ${{ vars.MIN_TXNS_24H }}
+          MIN_AGE_HOURS: ${{ vars.MIN_AGE_HOURS }}
+          BLOCKLIST: ${{ vars.BLOCKLIST }}
+          MEME_MODE: ${{ vars.MEME_MODE }}
+          MEME_MIN_LIQ_USD: ${{ vars.MEME_MIN_LIQ_USD }}
+          MEME_MIN_VOL_USD: ${{ vars.MEME_MIN_VOL_USD }}
+          MEME_MIN_NET_PCT: ${{ vars.MEME_MIN_NET_PCT }}
+          MEME_MIN_AGE_H: ${{ vars.MEME_MIN_AGE_H }}
+          MEME_MIN_TXNS: ${{ vars.MEME_MIN_TXNS }}
+          MEME_EXTRA_SLIPPAGE_PCT: ${{ vars.MEME_EXTRA_SLIPPAGE_PCT }}
+          WALLET_CONFIRM: ${{ vars.WALLET_CONFIRM }}
+          WALLET_MAX_CHECKS: ${{ vars.WALLET_MAX_CHECKS }}
+          MAX_SYMBOLS: ${{ vars.MAX_SYMBOLS }}
+          MAX_ALERTS: ${{ vars.MAX_ALERTS }}
+          MAX_MARKETS_PER_EXCHANGE: ${{ vars.MAX_MARKETS_PER_EXCHANGE }}
+          RUN_BUDGET_MIN: ${{ vars.RUN_BUDGET_MIN }}
+          COOLDOWN_MIN: ${{ vars.COOLDOWN_MIN }}
+          NO_DEX_CACHE_HOURS: ${{ vars.NO_DEX_CACHE_HOURS }}
+          THREADS: ${{ vars.THREADS }}
+          DIAG_EVERY_MIN: ${{ vars.DIAG_EVERY_MIN }}
+          SKIP_AMBIGUOUS: ${{ vars.SKIP_AMBIGUOUS }}
+          AMBIG_MIN_LIQ_USD: ${{ vars.AMBIG_MIN_LIQ_USD }}
+        run: python arb_alert_bot.py
