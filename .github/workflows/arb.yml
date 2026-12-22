@@ -4,62 +4,83 @@ on:
   schedule:
     - cron: "*/5 * * * *"
   workflow_dispatch:
+    inputs:
+      dry_run:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
   group: arb-alert
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   scan:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+          cache: pip
+
       - run: pip install requests
+
       - name: Restore state
-        uses: actions/cache@v4
+        id: cache-restore
+        uses: actions/cache/restore@v4
         with:
           path: state.json
           key: arb-state-${{ github.run_id }}
-          restore-keys: arb-state-
+          restore-keys: |
+            arb-state-
+
       - name: Run scanner
         env:
+          PYTHONUNBUFFERED: "1"
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           BINGX_API_KEY: ${{ secrets.BINGX_API_KEY }}
           BINGX_API_SECRET: ${{ secrets.BINGX_API_SECRET }}
           TRADE_SIZE: ${{ vars.TRADE_SIZE }}
           MIN_NET_PCT: ${{ vars.MIN_NET_PCT }}
-          EXTRA_COST_USDT: ${{ vars.EXTRA_COST_USDT }}
           MAX_SPREAD_PCT: ${{ vars.MAX_SPREAD_PCT }}
+          EXTRA_COST_USDT: ${{ vars.EXTRA_COST_USDT }}
+          GAS_ETHEREUM_MULT: ${{ vars.GAS_ETHEREUM_MULT }}
           BLOCKLIST: ${{ vars.BLOCKLIST }}
           CHAINS: ${{ vars.CHAINS }}
           EXCHANGES: ${{ vars.EXCHANGES }}
-          MEME_MODE: ${{ vars.MEME_MODE }}
-          MEME_MIN_NET_PCT: ${{ vars.MEME_MIN_NET_PCT }}
-          REQUIRE_CONFIRMED_NETWORK: ${{ vars.REQUIRE_CONFIRMED_NETWORK }}
-          PUMP_ALERTS: ${{ vars.PUMP_ALERTS }}
-          PUMP_PCT: ${{ vars.PUMP_PCT }}
-          PUMP_WINDOW_MIN: ${{ vars.PUMP_WINDOW_MIN }}
-          PUMP_TOP: ${{ vars.PUMP_TOP }}
-          PUMP_PCT_1H: ${{ vars.PUMP_PCT_1H }}
-          MOVER_MIN_VOLUME_24H: ${{ vars.MOVER_MIN_VOLUME_24H }}
-          DIGEST_EVERY_MIN: ${{ vars.DIGEST_EVERY_MIN }}
-          LISTING_ALERTS: ${{ vars.LISTING_ALERTS }}
-          DIAG_EVERY_MIN: ${{ vars.DIAG_EVERY_MIN }}
-          CC_ENABLED: ${{ vars.CC_ENABLED }}
-          WALLET_CONFIRM: ${{ vars.WALLET_CONFIRM }}
-          CC_ONLY_NO_DEX: ${{ vars.CC_ONLY_NO_DEX }}
-          DD_ENABLED: ${{ vars.DD_ENABLED }}
-          DD_CROSS_ANY: ${{ vars.DD_CROSS_ANY }}
-          DD_DISCOVERY: ${{ vars.DD_DISCOVERY }}
           MIN_LIQUIDITY_USD: ${{ vars.MIN_LIQUIDITY_USD }}
           MIN_DEX_VOLUME_24H: ${{ vars.MIN_DEX_VOLUME_24H }}
-          LISTING_EXCHANGES: ${{ vars.LISTING_EXCHANGES }}
+          MIN_CEX_VOLUME_24H: ${{ vars.MIN_CEX_VOLUME_24H }}
+          MIN_TXNS_24H: ${{ vars.MIN_TXNS_24H }}
+          MIN_AGE_HOURS: ${{ vars.MIN_AGE_HOURS }}
+          MEME_MODE: ${{ vars.MEME_MODE }}
+          MEME_MIN_LIQ_USD: ${{ vars.MEME_MIN_LIQ_USD }}
+          MEME_MIN_VOL_USD: ${{ vars.MEME_MIN_VOL_USD }}
+          MEME_MIN_NET_PCT: ${{ vars.MEME_MIN_NET_PCT }}
+          REQUIRE_VERIFIED_CONTRACT: ${{ vars.REQUIRE_VERIFIED_CONTRACT }}
+          REQUIRE_CONFIRMED_NETWORK: ${{ vars.REQUIRE_CONFIRMED_NETWORK }}
+          WALLET_CONFIRM: ${{ vars.WALLET_CONFIRM }}
+          WALLET_MAX_CHECKS: ${{ vars.WALLET_MAX_CHECKS }}
+          MAX_SYMBOLS: ${{ vars.MAX_SYMBOLS }}
+          MAX_ALERTS: ${{ vars.MAX_ALERTS }}
+          COOLDOWN_MIN: ${{ vars.COOLDOWN_MIN }}
+          RUN_BUDGET_MIN: ${{ vars.RUN_BUDGET_MIN }}
+          THREADS: ${{ vars.THREADS }}
+          DIAG_EVERY_MIN: ${{ vars.DIAG_EVERY_MIN }}
+          LBANK_HOST: ${{ vars.LBANK_HOST }}
         run: python bot.py
+
+      - name: Save state
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: state.json
+          key: arb-state-${{ github.run_id }}-${{ hashFiles('state.json') }}
