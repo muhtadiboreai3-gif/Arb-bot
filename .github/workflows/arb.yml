@@ -53,6 +53,12 @@ jobs:
           DIGEST_EVERY_MIN: ${{ vars.DIGEST_EVERY_MIN }}
           LISTING_ALERTS: ${{ vars.LISTING_ALERTS }}
           DIAG_EVERY_MIN: ${{ vars.DIAG_EVERY_MIN }}
+          CC_ENABLED: ${{ vars.CC_ENABLED }}
+          WALLET_CONFIRM: ${{ vars.WALLET_CONFIRM }}
+          CC_ONLY_NO_DEX: ${{ vars.CC_ONLY_NO_DEX }}
+          DD_ENABLED: ${{ vars.DD_ENABLED }}
+          DD_CROSS_ANY: ${{ vars.DD_CROSS_ANY }}
+          DD_DISCOVERY: ${{ vars.DD_DISCOVERY }}
           MIN_LIQUIDITY_USD: ${{ vars.MIN_LIQUIDITY_USD }}
           MIN_DEX_VOLUME_24H: ${{ vars.MIN_DEX_VOLUME_24H }}
           LISTING_EXCHANGES: ${{ vars.LISTING_EXCHANGES }}
