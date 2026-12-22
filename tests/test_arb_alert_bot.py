@@ -1,5 +1,7 @@
 import base64
 import sys
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -62,6 +64,40 @@ class ExchangeRetryTests(unittest.TestCase):
                 bot.retry_exchange_call(request, "testcex", "ticker")
         sleep.assert_not_called()
         self.assertEqual(request.call_count, 1)
+
+    def test_exchange_fetches_overlap_and_isolates_failures(self):
+        state = {"active": 0, "maximum": 0}
+        lock = threading.Lock()
+
+        def fetch_one(requested):
+            with lock:
+                state["active"] += 1
+                state["maximum"] = max(state["maximum"], state["active"])
+            try:
+                if requested == "broken":
+                    raise RuntimeError("simulated exchange failure")
+                time.sleep(0.05)
+                return requested, mock.Mock(id=requested), {
+                    requested.upper(): (1.0, 1.1, 0.0, True, f"{requested.upper()}/USDT")
+                }
+            finally:
+                with lock:
+                    state["active"] -= 1
+
+        with (
+            mock.patch.object(bot, "CEX_WORKERS", 2),
+            mock.patch.object(bot, "CEX_DIAGNOSTICS", {}),
+            mock.patch.object(bot, "fetch_exchange", side_effect=fetch_one),
+            mock.patch.object(bot, "load_currencies", return_value={}),
+            mock.patch.object(bot, "record_cex_failure", return_value="simulated failure"),
+        ):
+            books, exchanges, currencies = bot.fetch_exchange_batch(["alpha", "broken", "beta"])
+            self.assertGreaterEqual(state["maximum"], 2)
+            self.assertEqual(set(books), {"alpha", "beta"})
+            self.assertEqual(set(exchanges), {"alpha", "beta"})
+            self.assertEqual(set(currencies), {"alpha", "beta"})
+            self.assertEqual(bot.CEX_DIAGNOSTICS["broken"]["status"], "failed")
+            self.assertEqual(bot.CEX_DIAGNOSTICS["alpha"]["status"], "ok")
 
 
 class NetworkSafetyTests(unittest.TestCase):

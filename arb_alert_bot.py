@@ -93,6 +93,7 @@ MAX_ALERTS = max(1, int(envf("MAX_ALERTS", 15)))
 MAX_MARKETS_PER_EXCHANGE = max(1, int(envf("MAX_MARKETS_PER_EXCHANGE", 2500)))
 BUDGET_MIN, COOLDOWN_MIN = max(1, envf("RUN_BUDGET_MIN", 4)), envf("COOLDOWN_MIN", 60)
 NEG_CACHE_H, THREADS = envf("NO_DEX_CACHE_HOURS", 6), max(1, int(envf("THREADS", 6)))
+CEX_WORKERS = max(1, min(12, int(envf("CEX_WORKERS", max(1, min(12, len(EXCHANGES)))))))
 DIAG_EVERY_MIN = envf("DIAG_EVERY_MIN", 0)
 MAX_CEX_RETRIES = max(0, min(1, int(envf("MAX_CEX_RETRIES", 1))))
 BLOCKLIST = {x.strip().upper() for x in env("BLOCKLIST", "USDT,USDC,BUSD,DAI,TUSD,USDP,FDUSD").split(",") if x.strip()}
@@ -372,6 +373,35 @@ def fetch_exchange(requested: str):
     diag["symbols"] = len(result)
     diag["symbols_with_valid_ticker"] = sum(1 for bid,ask,*_ in result.values() if bid > 0 and ask >= bid)
     return eid, exchange, result
+
+
+def fetch_exchange_batch(requested_exchanges: list[str]) -> tuple[dict,dict,dict]:
+    books, exchanges, currencies = {}, {}, {}
+    if not requested_exchanges: return books, exchanges, currencies
+
+    def load_one(requested: str):
+        cex_diag(requested)
+        try:
+            eid, exchange, market_data = fetch_exchange(requested)
+            funding_data = load_currencies(eid, exchange) if market_data else {}
+            return requested, eid, exchange, market_data, funding_data, None
+        except Exception as exc:
+            return requested, None, None, {}, {}, exc
+
+    workers = min(CEX_WORKERS, len(requested_exchanges))
+    print(f"CEX initialization: exchanges={len(requested_exchanges)} parallel_workers={workers}")
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        for requested, eid, exchange, market_data, funding_data, error in executor.map(load_one, requested_exchanges):
+            diag = cex_diag(requested)
+            if error is not None:
+                diag["status"] = "failed"
+                print(f"{requested} skipped ({record_cex_failure(requested, error)})", file=sys.stderr)
+            elif market_data:
+                books[eid] = market_data; exchanges[eid] = exchange; currencies[eid] = funding_data
+                diag["status"] = "partial" if diag["failure_reason"] else "ok"
+            else:
+                diag["status"] = "no_spot_markets"
+    return books, exchanges, currencies
 
 
 def orderbook_prices(exchange: Any, pair: str) -> tuple[float,float] | None:
@@ -836,19 +866,7 @@ def main() -> None:
     global BINGX_NETWORKS
     if ccxt is None: print("ccxt missing: pip install ccxt",file=sys.stderr); sys.exit(1)
     state=load_state(); state.setdefault("cool",{}); state.setdefault("nodex",{})
-    now=time.time(); books={}; exchanges={}; currencies={}
-    for requested in EXCHANGES:
-        diag_cex=cex_diag(requested)
-        try:
-            eid,exchange,market_data=fetch_exchange(requested)
-            if market_data:
-                books[eid]=market_data; exchanges[eid]=exchange; currencies[eid]=load_currencies(eid,exchange)
-                diag_cex["status"]="partial" if diag_cex["failure_reason"] else "ok"
-            else:
-                diag_cex["status"]="no_spot_markets"
-        except Exception as exc:
-            diag_cex["status"]="failed"
-            print(f"{requested} skipped ({record_cex_failure(requested, exc)})",file=sys.stderr)
+    now=time.time(); books,exchanges,currencies=fetch_exchange_batch(EXCHANGES)
     print("cex_diagnostics:",json.dumps(CEX_DIAGNOSTICS,ensure_ascii=False,sort_keys=True))
     if not books: print("no active CEX spot markets found",file=sys.stderr); sys.exit(1)
     if REQUIRE_CONFIRMED_NETWORK:
