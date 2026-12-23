@@ -139,6 +139,9 @@ KYBER_BASE = env("KYBER_API_BASE", "https://aggregator-api.kyberswap.com").rstri
 JUPITER_BASE = env("JUPITER_API_BASE", "https://api.jup.ag/swap/v2").rstrip("/")
 JUPITER_KEY = env("JUPITER_API_KEY", "")
 BIRDEYE_KEY = env("BIRDEYE_API_KEY", "").strip()
+ARBITRAGESCANNER_KEY = env("ARBITRAGESCANNER_API_KEY", "").strip()
+ARBITRAGESCANNER_BASE = "https://b2b.api.arbitragescanner.io/api/screener-v3/v1"
+ARBITRAGESCANNER_CACHE_TTL = max(60, envf("ARBITRAGESCANNER_CACHE_TTL_SECONDS", 900))
 STATE_FILE = Path(env("STATE_FILE", "state.json"))
 TG_TOKEN, TG_CHAT = os.getenv("TELEGRAM_TOKEN", "").strip(), os.getenv("TELEGRAM_CHAT_ID", "").strip()
 BINGX_KEY, BINGX_SECRET = os.getenv("BINGX_API_KEY", "").strip(), os.getenv("BINGX_API_SECRET", "").strip()
@@ -161,6 +164,7 @@ LIMITER_DEX, LIMITER_CG, LIMITER_KYBER, LIMITER_JUPITER = Limiter(4.5), Limiter(
 LIMITER_DEX_DISCOVERY = Limiter(.8)
 LIMITER_GECKOTERMINAL = Limiter(.12)
 LIMITER_BIRDEYE = Limiter(1.05)
+LIMITER_ARBITRAGESCANNER = Limiter(1.05)
 LIMITER_COINCARP = Limiter(1.0)
 
 CEX_DIAGNOSTICS: dict[str, dict] = {}
@@ -1499,6 +1503,70 @@ def load_geckoterminal_discovery(state: dict) -> set[str]:
     return symbols
 
 
+# -------------------- Optional ArbitrageScanner opportunity API --------------------
+def load_arbitragescanner_discovery(state: dict) -> set[str]:
+    """Import paid screener candidates as watch-only symbols; never trust them as trade proof."""
+    if not ARBITRAGESCANNER_KEY:
+        return set()
+    cache = state.get("arbitragescanner_discovery")
+    if not isinstance(cache, dict):
+        cache = {}
+    now = time.time()
+    if now - num(cache.get("fetched_at")) < ARBITRAGESCANNER_CACHE_TTL:
+        return {_coincarp_symbol(value) for value in cache.get("symbols", []) if _coincarp_symbol(value)}
+    symbols: set[str] = set()
+    signals: list[dict] = []
+    try:
+        LIMITER_ARBITRAGESCANNER.wait()
+        response = requests.get(
+            f"{ARBITRAGESCANNER_BASE}/opportunities",
+            params={
+                "strategy":"spot-spot", "limit":10, "quote":"USDT",
+                "minEntryUsd":50, "maxAgeMs":15000, "requireTransfer":"true",
+                "uniqueAsset":"true", "sort":"afterWithdraw", "profit":"afterWithdraw",
+            },
+            headers={"X-API-KEY":ARBITRAGESCANNER_KEY, "Accept":"application/json",
+                     "User-Agent":"arb-alert/5.0"},
+            timeout=20,
+        )
+        response.raise_for_status()
+        payload = response.json()
+        def walk(value: Any) -> None:
+            if isinstance(value, list):
+                for item in value:
+                    walk(item)
+            elif isinstance(value, dict):
+                asset = _coincarp_symbol(value.get("asset"))
+                buy, sell = value.get("buy"), value.get("sell")
+                if asset and isinstance(buy, dict) and isinstance(sell, dict):
+                    symbols.add(asset)
+                    signals.append({
+                        "asset":asset, "strategy":str(value.get("strategy") or ""),
+                        "net_spread_pct":num(value.get("netSpreadPct")),
+                        "entry_usd":num(value.get("entryNotionalNet") or value.get("bestEntryCost")),
+                        "open_for_ms":int(num(value.get("openForMs"))),
+                        "computed_ms":int(num(value.get("computedMs"))),
+                    })
+                for child in value.values():
+                    if isinstance(child, (dict, list)):
+                        walk(child)
+        walk(payload)
+        state["arbitragescanner_discovery"] = {
+            "fetched_at":now, "symbols":sorted(symbols), "signals":signals[:20],
+            "signal_count":len(signals),
+        }
+    except Exception as exc:
+        print(f"ArbitrageScanner API unavailable ({type(exc).__name__})", file=sys.stderr)
+        if cache.get("symbols"):
+            symbols = {_coincarp_symbol(value) for value in cache.get("symbols", []) if _coincarp_symbol(value)}
+        else:
+            state["arbitragescanner_discovery"] = {"fetched_at":now,"symbols":[],"signals":[],"signal_count":0}
+    print("ArbitrageScanner API:", json.dumps({
+        "configured":True,"symbols":len(symbols),"signals":len(signals),
+    }, sort_keys=True), flush=True)
+    return symbols
+
+
 # -------------------- Optional Birdeye trending-token discovery --------------------
 def load_birdeye_discovery(state: dict) -> set[str]:
     """Use a configured Birdeye key for one rotating chain feed per scan."""
@@ -2000,6 +2068,7 @@ def main() -> None:
     dexscreener_symbols = load_dexscreener_discovery(state)
     geckoterminal_symbols = load_geckoterminal_discovery(state)
     birdeye_symbols = load_birdeye_discovery(state)
+    arbitragescanner_symbols = load_arbitragescanner_discovery(state)
     identity_elapsed=time.monotonic()-identity_started
     # CoinCarp and DexScreener feeds discover assets before CEX listing too.
     # Neither feed creates an executable route without an active CEX market
@@ -2007,7 +2076,7 @@ def main() -> None:
     # before they have a CEX market. These symbols never become executable
     # routes by themselves; the route loop below still iterates active CEX
     # markets and requires exact CoinGecko contract identity.
-    all_discovery_symbols = coincarp_symbols | dexscreener_symbols | geckoterminal_symbols | birdeye_symbols
+    all_discovery_symbols = coincarp_symbols | dexscreener_symbols | geckoterminal_symbols | birdeye_symbols | arbitragescanner_symbols
     dex_symbols, coincarp_watch_symbols = coincarp_dex_universe(
         cex_symbols, all_discovery_symbols, bingx_listing_symbols
     )
@@ -2020,6 +2089,7 @@ def main() -> None:
         f"DexScreener discovery symbols={len(dexscreener_symbols)}; "
         f"GeckoTerminal discovery symbols={len(geckoterminal_symbols)}; "
         f"Birdeye discovery symbols={len(birdeye_symbols)}; "
+        f"ArbitrageScanner API symbols={len(arbitragescanner_symbols)}; "
         f"combined watch-only symbols={len(coincarp_watch_symbols)}; "
         f"DEX identity-eligible symbols={len(dex_symbols)}/{total_dex_symbols}; "
         f"CoinGecko ready={CG_READY}",
@@ -2047,6 +2117,7 @@ def main() -> None:
         "dexscreener_discovery_symbols":len(dexscreener_symbols),
         "geckoterminal_discovery_symbols":len(geckoterminal_symbols),
         "birdeye_discovery_symbols":len(birdeye_symbols),
+        "arbitragescanner_discovery_symbols":len(arbitragescanner_symbols),
         "coincarp_watch_pools_seen":sum(1 for symbol in coincarp_watch_symbols if found.get(symbol)),
         "coincarp_contracts":sum(len(addresses) for chains in COINCARP_ADDR.values() for addresses in chains.values()),
         **dex_metrics,"pools":0,"pool_filter_rejected":0,

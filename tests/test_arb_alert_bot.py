@@ -100,6 +100,27 @@ class DexSearchTests(unittest.TestCase):
         self.assertEqual(symbols, {"BIRD"})
         self.assertEqual(state["birdeye_discovery"]["last_chain"], "base")
 
+    def test_arbitragescanner_api_imports_candidates_as_watch_only_symbols(self):
+        state = {}
+        payload = {"data":[{"asset":"ARBX","strategy":"spot-spot","netSpreadPct":1.2,
+                            "entryNotionalNet":250,"openForMs":30000,"computedMs":123,
+                            "buy":{"exchange":"alpha"},"sell":{"exchange":"beta"}}]}
+        def request(url, **kwargs):
+            self.assertEqual(kwargs["headers"]["X-API-KEY"], "test-key")
+            self.assertEqual(kwargs["params"]["requireTransfer"], "true")
+            response = mock.Mock()
+            response.json.return_value = payload
+            response.raise_for_status.return_value = None
+            return response
+        with mock.patch.object(bot, "ARBITRAGESCANNER_KEY", "test-key"), mock.patch.object(bot, "LIMITER_ARBITRAGESCANNER"), mock.patch.object(bot.requests, "get", side_effect=request):
+            symbols = bot.load_arbitragescanner_discovery(state)
+        self.assertEqual(symbols, {"ARBX"})
+        self.assertEqual(state["arbitragescanner_discovery"]["signals"][0]["net_spread_pct"], 1.2)
+
+    def test_arbitragescanner_api_is_disabled_without_key(self):
+        with mock.patch.object(bot, "ARBITRAGESCANNER_KEY", ""):
+            self.assertEqual(bot.load_arbitragescanner_discovery({}), set())
+
     def test_birdeye_discovery_is_disabled_without_api_key(self):
         with mock.patch.object(bot, "BIRDEYE_KEY", ""):
             self.assertEqual(bot.load_birdeye_discovery({}), set())
