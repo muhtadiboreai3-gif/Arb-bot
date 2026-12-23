@@ -96,6 +96,9 @@ SKIP_AMBIGUOUS = env("SKIP_AMBIGUOUS", "1") == "1"
 AMBIG_MIN_LIQ = envf("AMBIG_MIN_LIQ_USD", 5000)
 MAX_SYMBOLS = max(0, int(envf("MAX_SYMBOLS", 0)))  # 0 means rotate through all detected symbols.
 MAX_ALERTS = max(1, int(envf("MAX_ALERTS", 15)))
+CEX_CEX_ENABLED = env("CEX_CEX_ENABLED", "1") == "1"
+CEX_CEX_MIN_NET_PCT = max(0.0, envf("CEX_CEX_MIN_NET_PCT", 0.5))
+CEX_CEX_MAX_PAIRS = max(1, min(250, int(envf("CEX_CEX_MAX_PAIRS", 60))))
 MAX_MARKETS_PER_EXCHANGE = max(1, int(envf("MAX_MARKETS_PER_EXCHANGE", 2500)))
 ORDERBOOK_DEPTH = max(1, min(500, int(envf("ORDERBOOK_DEPTH", 100))))
 BUDGET_MIN, COOLDOWN_MIN = max(1, envf("RUN_BUDGET_MIN", 4)), envf("COOLDOWN_MIN", 60)
