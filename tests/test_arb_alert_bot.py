@@ -810,3 +810,13 @@ class CexCexArbitrageTests(unittest.TestCase):
         }, 1.25)
         self.assertIn("NOT confirmed", message)
         self.assertIn("no trade was placed", message)
+
+
+    def test_candidates_respect_stablecoin_blocklist(self):
+        books = {
+            "alpha": {"USDC": (0.99, 1.0, 100000, True, "USDC/USDT")},
+            "beta": {"USDC": (1.1, 1.11, 100000, True, "USDC/USDT")},
+        }
+        with mock.patch.multiple(bot, CEX_CEX_ENABLED=True, CEX_CEX_MIN_NET_PCT=0,
+                                 TRADE_SIZE=10, EXTRA_COST=0, BLOCKLIST={"USDC"}):
+            self.assertEqual(bot.cex_cex_candidates(books), [])
