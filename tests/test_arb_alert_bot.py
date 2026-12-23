@@ -146,7 +146,7 @@ class CoinCarpTests(unittest.TestCase):
             dex_symbols, watch_symbols = bot.coincarp_dex_universe(
                 {"BTC", "UNVERIFIED"}, {"UNVERIFIED"}, []
             )
-        self.assertEqual(dex_symbols, ["UNVERIFIED", "BTC"])
+        self.assertEqual(dex_symbols, ["BTC"])
         self.assertEqual(watch_symbols, [])
 
     def test_source_resolves_gainer_names_from_asset_pages_and_keeps_low_volume_assets(self):
