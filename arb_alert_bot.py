@@ -1632,6 +1632,36 @@ def scan_dex_queries(todo: list[str], found: dict, state: dict, now: float) -> d
     return metrics
 
 
+def coincarp_dex_universe(
+    cex_symbols: set[str],
+    coincarp_symbols: set[str],
+    bingx_listing_symbols: list[str],
+) -> tuple[list[str], list[str]]:
+    """Build the DEX search set and watch-only CoinCarp symbols.
+
+    Watch-only discoveries may be searched for DEX pools, but are not added
+    to the CEX market universe used for route construction and alerting.
+    """
+    cex = {_coincarp_symbol(symbol) for symbol in cex_symbols}
+    cex.discard("")
+    discovered = {_coincarp_symbol(symbol) for symbol in coincarp_symbols}
+    discovered.discard("")
+    bingx_priority = [
+        _coincarp_symbol(symbol) for symbol in bingx_listing_symbols
+        if _coincarp_symbol(symbol) in cex
+    ]
+    watch_only = sorted(discovered - cex)
+    cex_universe = sorted(cex)
+    ordered = list(dict.fromkeys(
+        bingx_priority + sorted(discovered & cex) + watch_only + cex_universe
+    ))
+    eligible = [
+        symbol for symbol in ordered
+        if symbol not in cex or (CG_READY and symbol in CG_SYMBOLS)
+    ]
+    return eligible, watch_only
+
+
 def main() -> None:
     global BINGX_NETWORKS, COINCARP_ADDR
     if ccxt is None: print("ccxt missing: pip install ccxt",file=sys.stderr); sys.exit(1)
@@ -1660,17 +1690,23 @@ def main() -> None:
     cex_symbols = {split_multiplier(s)[0] for s in symbols}
     coincarp_symbols, COINCARP_ADDR = load_coincarp(state, cex_symbols)
     identity_elapsed=time.monotonic()-identity_started
-    # Prioritize CoinCarp-discovered assets that have a current CEX market; the
-    # existing CEX market universe remains authoritative for executable routes.
-    # Newly announced BingX spot listings receive first DEX lookup priority
-    # once the symbol is visible in an active CEX spot market.
-    bingx_priority = [symbol for symbol in bingx_listing_symbols if symbol in cex_symbols]
-    dex_symbols=list(dict.fromkeys(bingx_priority + sorted(coincarp_symbols & cex_symbols) + [split_multiplier(s)[0] for s in symbols]))
-    total_dex_symbols=len(dex_symbols)
-    # Alerts already require CoinGecko contract identity. Do not spend limited
-    # DEX API requests on symbols that cannot pass the mandatory identity test.
-    dex_symbols=[s for s in dex_symbols if CG_READY and s in CG_SYMBOLS]
-    print(f"DEX identity-eligible symbols={len(dex_symbols)}/{total_dex_symbols}; CoinGecko ready={CG_READY}")
+    # CoinCarp is also a watch-only discovery source: search its assets even
+    # before they have a CEX market. These symbols never become executable
+    # routes by themselves; the route loop below still iterates active CEX
+    # markets and requires exact CoinGecko contract identity.
+    dex_symbols, coincarp_watch_symbols = coincarp_dex_universe(
+        cex_symbols, coincarp_symbols, bingx_listing_symbols
+    )
+    total_dex_symbols = len(dex_symbols)
+    # Keep strict identity gating for assets with an active CEX market. For
+    # watch-only assets, DEX discovery is informational and cannot emit a
+    # route alert; this lets the scanner notice pools before CEX listing.
+    print(
+        f"CoinCarp watch-only symbols={len(coincarp_watch_symbols)}; "
+        f"DEX identity-eligible symbols={len(dex_symbols)}/{total_dex_symbols}; "
+        f"CoinGecko ready={CG_READY}",
+        flush=True,
+    )
     ordered=_rotate(dex_symbols,str(state.get("scan_cursor","")))
     todo=[s for s in ordered if now-num(state["nodex"].get(s,0))>NEG_CACHE_H*3600]
     print(f"spot symbols={len(symbols)} DEX queries={len(todo)} chains={CHAINS}")
@@ -1689,6 +1725,8 @@ def main() -> None:
         print(f"run time budget reached; {dex_metrics['dex_queries_deferred']} queries deferred")
 
     diag={"symbols":len(symbols),"coincarp_symbols":len(coincarp_symbols),
+        "coincarp_watch_symbols":len(coincarp_watch_symbols),
+        "coincarp_watch_pools_seen":sum(1 for symbol in coincarp_watch_symbols if found.get(symbol)),
         "coincarp_contracts":sum(len(addresses) for chains in COINCARP_ADDR.values() for addresses in chains.values()),
         **dex_metrics,"pools":0,"pool_filter_rejected":0,
         "ambiguous_rejected":0,"checked":0,"depth_rejected":0,"identity_rejected":0,
