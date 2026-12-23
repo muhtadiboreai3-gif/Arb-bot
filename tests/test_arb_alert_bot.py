@@ -11,6 +11,36 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import arb_alert_bot as bot
 
 
+class CexMarketChangeTests(unittest.TestCase):
+    def test_first_successful_market_snapshot_sets_baseline_without_alert_spam(self):
+        client = mock.Mock()
+        client.markets = {"AAA/USDT":{"base":"AAA","quote":"USDT","spot":True,"active":True}}
+        state = {}
+        new_symbols, alerts = bot.track_cex_market_changes(state, {"alpha":client})
+        self.assertEqual(new_symbols, [])
+        self.assertEqual(alerts, [])
+        self.assertEqual(state["cex_market_watch"]["alpha"], ["AAA"])
+
+    def test_new_and_removed_spot_markets_are_reported(self):
+        client = mock.Mock()
+        client.markets = {
+            "AAA/USDT":{"base":"AAA","quote":"USDT","spot":True,"active":True},
+            "CCC/USDT":{"base":"CCC","quote":"USDT","spot":True,"active":True},
+        }
+        state = {"cex_market_watch":{"alpha":["AAA","BBB"]}}
+        new_symbols, alerts = bot.track_cex_market_changes(state, {"alpha":client})
+        self.assertEqual(new_symbols, ["CCC"])
+        self.assertTrue(any("CCC" in alert and "إدراج" in alert for alert in alerts))
+        self.assertTrue(any("BBB" in alert and "احتمال شطب" in alert for alert in alerts))
+
+    def test_failed_exchange_is_not_mistaken_for_delisting(self):
+        state = {"cex_market_watch":{"alpha":["AAA"]}}
+        new_symbols, alerts = bot.track_cex_market_changes(state, {})
+        self.assertEqual(new_symbols, [])
+        self.assertEqual(alerts, [])
+        self.assertEqual(state["cex_market_watch"]["alpha"], ["AAA"])
+
+
 class BingXAnnouncementTests(unittest.TestCase):
     def test_extracts_symbols_from_listing_announcement(self):
         self.assertEqual(
