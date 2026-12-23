@@ -897,7 +897,7 @@ BINGX_ANNOUNCEMENT_URL = f"{BINGX}/openApi/content/v1/announcement"
 def _announcement_symbol_candidates(text: str) -> list[str]:
     """Extract conservative ticker candidates from official announcement text."""
     values = []
-    for match in re.findall(r"\\(([A-Za-z0-9]{2,20})\\)", str(text or "")):
+    for match in re.findall(r"\(([A-Za-z0-9]{2,20})\)", str(text or "")):
         symbol = _coincarp_symbol(match)
         if symbol and symbol not in BLOCKLIST and symbol not in values:
             values.append(symbol)
