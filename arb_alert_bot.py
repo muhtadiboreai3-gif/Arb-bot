@@ -10,8 +10,10 @@ from __future__ import annotations
 import base64, hashlib, hmac, json, os, re, sys, time, threading
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
+from urllib.parse import urljoin, urlparse
 import requests
 from lbank_v3 import LBankV3
 try:
@@ -100,6 +102,13 @@ BLOCKLIST = {x.strip().upper() for x in env("BLOCKLIST", "USDT,USDC,BUSD,DAI,TUS
 
 BINGX = "https://open-api.bingx.com"
 DEXS_SEARCH = "https://api.dexscreener.com/latest/dex/search"
+COINCARP_ENABLED = env("COINCARP_DISCOVERY", "1") == "1"
+COINCARP_LIST_PAGES = (
+    "https://www.coincarp.com/gainers-losers/",
+    "https://www.coincarp.com/category/memes/",
+)
+COINCARP_CACHE_TTL = max(300, envf("COINCARP_CACHE_TTL_SECONDS", 900))
+COINCARP_DETAIL_TTL = max(3600, envf("COINCARP_DETAIL_TTL_SECONDS", 86400))
 CG_BASE = env("COINGECKO_API_BASE", "https://api.coingecko.com/api/v3").rstrip("/")
 KYBER_BASE = env("KYBER_API_BASE", "https://aggregator-api.kyberswap.com").rstrip("/")
 JUPITER_BASE = env("JUPITER_API_BASE", "https://api.jup.ag/swap/v2").rstrip("/")
@@ -123,8 +132,10 @@ class Limiter:
         if delay: time.sleep(delay)
 
 LIMITER_DEX, LIMITER_CG, LIMITER_KYBER, LIMITER_JUPITER = Limiter(4.5), Limiter(.4), Limiter(2.5), Limiter(.45)
+LIMITER_COINCARP = Limiter(1.0)
 
 CEX_DIAGNOSTICS: dict[str, dict] = {}
+COINCARP_ADDR: dict[str, dict[str, list[str]]] = {}
 
 def cex_diag(exchange: str) -> dict:
     return CEX_DIAGNOSTICS.setdefault(exchange, {"status":"starting", "markets":0,
@@ -618,6 +629,283 @@ def contract_is_verified(chain: str, address: str, symbol: str) -> bool:
     return symbol.upper() in symbols and len(symbols) == 1
 
 
+# -------------------- CoinCarp supplemental discovery --------------------
+COINCARP_TABLES = {"biggestGainers", "biggestLosers", "coinlistTable"}
+COINCARP_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+                  "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "en-US,en;q=0.9",
+}
+
+
+def _coincarp_symbol(value: Any) -> str:
+    symbol = str(value or "").strip().upper().lstrip("$")
+    valid = re.fullmatch(r"[A-Z0-9:._$-]{1,32}", symbol)
+    return symbol if valid and re.search(r"[A-Z0-9]", symbol) else ""
+
+
+class _CoinCarpListParser(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.tables: list[str] = []
+        self.rows: list[str] = []
+        self.anchor: dict | None = None
+        self.assets: list[dict] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        values = dict(attrs)
+        if tag == "table":
+            self.tables.append(str(values.get("id") or (self.tables[-1] if self.tables else "")))
+        elif tag == "tr":
+            self.rows.append(str(values.get("data-symbol") or ""))
+        elif tag == "a" and self.tables and self.tables[-1] in COINCARP_TABLES and self.anchor is None:
+            path = urlparse(str(values.get("href") or "")).path
+            match = re.fullmatch(r"/currencies/([^/]+)/?", path)
+            if match:
+                self.anchor = {
+                    "slug": match.group(1),
+                    "url": urljoin("https://www.coincarp.com", path),
+                    "title": str(values.get("title") or ""),
+                    "table": self.tables[-1],
+                    "text": [],
+                }
+
+    def handle_data(self, data: str) -> None:
+        if self.anchor is not None and data.strip():
+            self.anchor["text"].append(data.strip())
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "a" and self.anchor is not None:
+            row_symbol = self.rows[-1] if self.rows else ""
+            text = " ".join(self.anchor["text"])
+            # Category rows expose data-symbol; gainers/losers rows expose the ticker
+            # in the asset link's title. The visible rank+symbol is a fallback.
+            symbol = _coincarp_symbol(row_symbol) or _coincarp_symbol(self.anchor["title"])
+            if not symbol:
+                match = re.search(r"\b\d+\s+([A-Z0-9][A-Z0-9._$-]{0,19})\s*$", text)
+                if match:
+                    symbol = _coincarp_symbol(match.group(1))
+                elif text and text.split()[-1].isupper():
+                    symbol = _coincarp_symbol(text.split()[-1])
+            name = self.anchor["title"] or re.sub(r"\s+\d+\s+[^\s]+\s*$", "", text).strip()
+            self.assets.append({
+                "slug": self.anchor["slug"], "url": self.anchor["url"], "symbol": symbol,
+                "name": name, "lookup_symbol": not bool(symbol),
+            })
+            self.anchor = None
+        elif tag == "tr" and self.rows:
+            self.rows.pop()
+        elif tag == "table" and self.tables:
+            self.tables.pop()
+
+
+def parse_coincarp_list_html(document: str) -> list[dict]:
+    parser = _CoinCarpListParser()
+    parser.feed(document or "")
+    deduped: dict[str, dict] = {}
+    for item in parser.assets:
+        existing = deduped.get(item["slug"])
+        if existing is None:
+            deduped[item["slug"]] = item
+        else:
+            if item["symbol"] and not existing["symbol"]:
+                existing["symbol"] = item["symbol"]
+            existing["lookup_symbol"] = existing["lookup_symbol"] or item["lookup_symbol"]
+            if not existing["name"]:
+                existing["name"] = item["name"]
+    return list(deduped.values())
+
+
+class _CoinCarpDetailParser(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.contract_anchor: dict | None = None
+        self.pending_chain: str | None = None
+        self.symbol_capture = False
+        self.symbol_parts: list[str] = []
+        self.title_capture = False
+        self.title_parts: list[str] = []
+        self.contracts: list[dict] = []
+
+    def _add_contract(self, chain: str | None, raw_address: str) -> None:
+        address = token_address(chain, raw_address) if chain else ""
+        if chain and address:
+            self.contracts.append({"chain": chain, "address": address})
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        values = dict(attrs)
+        classes = set(str(values.get("class") or "").split())
+        if tag == "title":
+            self.title_capture = True
+        if tag == "small" and "nameSymbol" in classes:
+            self.symbol_capture = True
+        if tag == "a" and "contracts-link" in classes:
+            self.contract_anchor = {"text": [], "address": ""}
+        address = str(values.get("data-copy-text") or "").strip()
+        if address and self.contract_anchor is not None:
+            self.contract_anchor["address"] = address
+        elif address and self.pending_chain:
+            self._add_contract(self.pending_chain, address)
+            self.pending_chain = None
+
+    def handle_data(self, data: str) -> None:
+        if self.title_capture and data.strip():
+            self.title_parts.append(data.strip())
+        if self.symbol_capture and data.strip():
+            self.symbol_parts.append(data.strip())
+        if self.contract_anchor is not None and data.strip():
+            self.contract_anchor["text"].append(data.strip())
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "title":
+            self.title_capture = False
+        elif tag == "small":
+            self.symbol_capture = False
+        elif tag == "a" and self.contract_anchor is not None:
+            text = " ".join(self.contract_anchor["text"])
+            label = text.split(":", 1)[0].strip()
+            chain = net_to_chain(label)
+            if self.contract_anchor["address"]:
+                self._add_contract(chain, self.contract_anchor["address"])
+                self.pending_chain = None
+            elif chain:
+                # CoinCarp sometimes renders the copy-button as a sibling span.
+                self.pending_chain = chain
+            self.contract_anchor = None
+
+
+def parse_coincarp_detail_html(document: str) -> dict:
+    parser = _CoinCarpDetailParser()
+    parser.feed(document or "")
+    contracts = {(row["chain"], row["address"]): row for row in parser.contracts}
+    symbol = _coincarp_symbol("".join(parser.symbol_parts))
+    if not symbol:
+        title = " ".join(parser.title_parts)
+        match = re.search(r"\bLive\s+([A-Za-z0-9:._$-]{1,32})\s+price\b", title, re.I)
+        if match:
+            symbol = _coincarp_symbol(match.group(1))
+    return {"symbol": symbol, "contracts": list(contracts.values())}
+
+
+def fetch_coincarp_html(url: str) -> str:
+    LIMITER_COINCARP.wait()
+    response = requests.get(url, headers=COINCARP_HEADERS, timeout=20)
+    response.raise_for_status()
+    if "attention required" in response.text[:5000].lower() or "you have been blocked" in response.text[:5000].lower():
+        raise RuntimeError("CoinCarp returned a bot-protection page")
+    return response.text
+
+
+def load_coincarp(state: dict, cex_symbols: set[str]) -> tuple[set[str], dict[str, dict[str, list[str]]]]:
+    """Supplement DEX discovery with CoinCarp listings and relevant asset contracts.
+
+    CoinCarp's own list membership is the only discovery criterion here. In
+    particular, no CoinCarp-reported price, volume, liquidity, age, or transaction
+    count is applied as a scanner threshold; route and identity checks stay downstream.
+    """
+    if not COINCARP_ENABLED:
+        return set(), {}
+    now = time.time()
+    cache = state.get("coincarp_cache")
+    if not isinstance(cache, dict):
+        cache = {}
+    old_assets = cache.get("assets") if isinstance(cache.get("assets"), list) else []
+    details = cache.get("details") if isinstance(cache.get("details"), dict) else {}
+    fetched_at = num(cache.get("fetched_at"))
+    if not old_assets or now - fetched_at >= COINCARP_CACHE_TTL:
+        fresh: dict[str, dict] = {}
+        successful_pages = 0
+        for url in COINCARP_LIST_PAGES:
+            try:
+                records = parse_coincarp_list_html(fetch_coincarp_html(url))
+                if records:
+                    successful_pages += 1
+                    for item in records:
+                        fresh[item["slug"]] = item
+                else:
+                    print(f"CoinCarp list had no parseable assets: {url}", file=sys.stderr)
+            except Exception as exc:
+                print(f"CoinCarp list unavailable ({type(exc).__name__})", file=sys.stderr)
+        if fresh:
+            if successful_pages == len(COINCARP_LIST_PAGES):
+                cache["assets"] = list(fresh.values())
+                cache["fetched_at"] = now
+            else:
+                merged = {str(item.get("slug")): item for item in old_assets if isinstance(item, dict) and item.get("slug")}
+                for slug, item in fresh.items():
+                    previous = merged.get(slug)
+                    if previous and previous.get("symbol") and not item.get("symbol"):
+                        item["symbol"] = previous["symbol"]
+                    merged[slug] = item
+                cache["assets"] = list(merged.values())
+            cache["details"] = details
+        elif old_assets:
+            print("CoinCarp unavailable; using cached discovery listings", file=sys.stderr)
+
+    assets = [item for item in cache.get("assets", []) if isinstance(item, dict)]
+    cex_symbols = {_coincarp_symbol(symbol) for symbol in cex_symbols}
+    cex_symbols.discard("")
+    details = cache.get("details") if isinstance(cache.get("details"), dict) else {}
+    detail_requests = 0
+    for item in assets:
+        slug = str(item.get("slug") or "")
+        if not slug or not item.get("url"):
+            continue
+        cached = details.get(slug)
+        symbol = _coincarp_symbol(item.get("symbol"))
+        if not symbol and isinstance(cached, dict):
+            symbol = _coincarp_symbol(cached.get("symbol"))
+            if symbol:
+                item["symbol"] = symbol
+        candidate = symbol in cex_symbols and symbol in CG_SYMBOLS
+        success_fresh = isinstance(cached, dict) and cached.get("ok", True) and now - num(cached.get("fetched_at")) < COINCARP_DETAIL_TTL
+        failed_recently = isinstance(cached, dict) and cached.get("ok") is False and now - num(cached.get("attempted_at")) < max(COINCARP_CACHE_TTL, 3600)
+        lookup_symbol = bool(item.get("lookup_symbol")) or not symbol
+        if success_fresh or failed_recently or (symbol and not candidate and not lookup_symbol):
+            continue
+        try:
+            result = parse_coincarp_detail_html(fetch_coincarp_html(str(item["url"])))
+            detail_requests += 1
+            resolved_symbol = result["symbol"] or symbol
+            if resolved_symbol:
+                item["symbol"] = resolved_symbol
+            details[slug] = {"ok": True, "fetched_at": now, "symbol": resolved_symbol, "contracts": result["contracts"]}
+        except Exception as exc:
+            detail_requests += 1
+            details[slug] = {"ok": False, "attempted_at": now, "symbol": symbol, "contracts": (cached or {}).get("contracts", [])}
+            print(f"CoinCarp asset details unavailable for {slug} ({type(exc).__name__})", file=sys.stderr)
+
+    source_symbols = {_coincarp_symbol(item.get("symbol")) for item in assets}
+    source_symbols.discard("")
+    cache["assets"] = assets
+    detail_candidates = {
+        str(item.get("slug")): item for item in assets
+        if _coincarp_symbol(item.get("symbol")) in cex_symbols
+        and _coincarp_symbol(item.get("symbol")) in CG_SYMBOLS
+        and item.get("slug")
+    }
+    addresses: dict[str, dict[str, list[str]]] = {}
+    for slug, item in detail_candidates.items():
+        cached = details.get(slug) or {}
+        symbol = _coincarp_symbol(item.get("symbol"))
+        for row in cached.get("contracts", []) if isinstance(cached, dict) else []:
+            if not isinstance(row, dict):
+                continue
+            chain = str(row.get("chain") or "")
+            address = token_address(chain, row.get("address")) if chain else ""
+            if not address:
+                continue
+            values = addresses.setdefault(symbol, {}).setdefault(chain, [])
+            if address not in values:
+                values.append(address)
+
+    cache["details"] = details
+    state["coincarp_cache"] = cache
+    print(f"CoinCarp discovery symbols={len(source_symbols)} detail pages fetched={detail_requests} CEX-matched assets={len(detail_candidates)} contracts={sum(len(v) for chains in addresses.values() for v in chains.values())}")
+    return source_symbols, addresses
+
+
 # -------------------- DexScreener pool discovery --------------------
 def dex_pools(symbol: str) -> dict[str,dict]:
     symbol = symbol.strip().upper()
@@ -863,7 +1151,7 @@ def _rotate(items: list[str],cursor: str) -> list[str]:
 
 
 def main() -> None:
-    global BINGX_NETWORKS
+    global BINGX_NETWORKS, COINCARP_ADDR
     if ccxt is None: print("ccxt missing: pip install ccxt",file=sys.stderr); sys.exit(1)
     state=load_state(); state.setdefault("cool",{}); state.setdefault("nodex",{})
     now=time.time(); books,exchanges,currencies=fetch_exchange_batch(EXCHANGES)
@@ -881,7 +1169,11 @@ def main() -> None:
         for symbol,row in items.items(): volume[symbol]=max(volume.get(symbol,0),row[2])
     symbols=[s for s in sorted(volume,key=volume.get,reverse=True) if s not in BLOCKLIST and split_multiplier(s)[0] not in BLOCKLIST and volume[s]>=MIN_CEX_VOL]
     if MAX_SYMBOLS: symbols=symbols[:MAX_SYMBOLS]
-    dex_symbols=list(dict.fromkeys(split_multiplier(s)[0] for s in symbols))
+    cex_symbols = {split_multiplier(s)[0] for s in symbols}
+    coincarp_symbols, COINCARP_ADDR = load_coincarp(state, cex_symbols)
+    # Prioritize CoinCarp-discovered assets that have a current CEX market; the
+    # existing CEX market universe remains authoritative for executable routes.
+    dex_symbols=list(dict.fromkeys(sorted(coincarp_symbols & cex_symbols) + [split_multiplier(s)[0] for s in symbols]))
     total_dex_symbols=len(dex_symbols)
     # Alerts already require CoinGecko contract identity. Do not spend limited
     # DEX API requests on symbols that cannot pass the mandatory identity test.
@@ -919,7 +1211,9 @@ def main() -> None:
         if found.get(symbol):state["nodex"].pop(symbol,None)
     if deferred:print(f"run time budget reached; {deferred} queries deferred")
 
-    candidates=[]; diag={"symbols":len(symbols),"dex_queries_planned":len(todo),"dex_results_processed":processed,
+    candidates=[]; diag={"symbols":len(symbols),"coincarp_symbols":len(coincarp_symbols),
+        "coincarp_contracts":sum(len(addresses) for chains in COINCARP_ADDR.values() for addresses in chains.values()),
+        "dex_queries_planned":len(todo),"dex_results_processed":processed,
         "dex_lookup_failures":lookup_failed,"dex_unprocessed":deferred,"pools":0,"pool_filter_rejected":0,
         "ambiguous_rejected":0,"checked":0,"depth_rejected":0,"identity_rejected":0,
         "spread_rejected":0,"network_rejected":0,"candidates":0,"quote_cap":WALLET_MAX,"quote_confirmed":0}

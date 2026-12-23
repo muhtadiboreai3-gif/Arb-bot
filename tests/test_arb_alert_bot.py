@@ -17,6 +17,45 @@ class DexSearchTests(unittest.TestCase):
             self.assertEqual(bot.dex_pools("O"), {})
 
 
+class CoinCarpTests(unittest.TestCase):
+    def test_list_parser_keeps_low_volume_category_assets_as_discovery_candidates(self):
+        document = """
+        <table id="biggestGainers"><tr><td><a href="/currencies/alpha/" title="ALPHA">Alpha</a></td></tr></table>
+        <table id="coinlistTable"><tr data-symbol="LOW"><td><a href="/currencies/low-token/">Low 1 LOW</a></td>
+        <td>Volume</td><td>$3.2</td></tr></table>
+        """
+        records = bot.parse_coincarp_list_html(document)
+        self.assertEqual({row["symbol"] for row in records}, {"ALPHA", "LOW"})
+        self.assertIn("https://www.coincarp.com/currencies/low-token/", {row["url"] for row in records})
+
+    def test_detail_parser_extracts_network_and_full_contract_addresses(self):
+        evm = "0x" + "1" * 40
+        solana = "So11111111111111111111111111111111111111112"
+        document = f"""
+        <h2><small class="nameSymbol">ABC</small></h2>
+        <a class="contracts-link">BNB Chain(BEP20): {evm}</a><span data-copy-text="{evm}"></span>
+        <a class="contracts-link">Solana: {solana}<span data-copy-text="{solana}"></span></a>
+        """
+        result = bot.parse_coincarp_detail_html(document)
+        self.assertEqual(result["symbol"], "ABC")
+        self.assertEqual({(row["chain"], row["address"]) for row in result["contracts"]}, {
+            ("bsc", evm.lower()), ("solana", solana),
+        })
+
+    def test_source_resolves_gainer_names_from_asset_pages_and_keeps_low_volume_assets(self):
+        gainers = '<table id="biggestGainers"><tr><td><a href="/currencies/alpha/" title="Alpha Project">Alpha Project</a></td></tr></table>'
+        memes = '<table id="coinlistTable"><tr data-symbol="LOW"><td><a href="/currencies/low-token/">Low 1 LOW</a></td><td>$3.2</td></tr></table>'
+        address = "0x" + "2" * 40
+        alpha_detail = "<title>Alpha Project price now, Live ALPHA price | CoinCarp</title>"
+        detail = f'<a class="contracts-link">BNB Chain(BEP20): {address}<span data-copy-text="{address}"></span></a>'
+        with mock.patch.multiple(bot, COINCARP_ENABLED=True, CG_READY=True, CG_SYMBOLS={"ALPHA", "LOW"}), \
+             mock.patch.object(bot, "fetch_coincarp_html", side_effect=[gainers, memes, alpha_detail, detail]) as fetch:
+            symbols, addresses = bot.load_coincarp({}, {"LOW"})
+        self.assertEqual(symbols, {"ALPHA", "LOW"})
+        self.assertEqual(addresses, {"LOW": {"bsc": [address.lower()]}})
+        self.assertEqual(fetch.call_count, 4)
+
+
 class ExchangeRetryTests(unittest.TestCase):
     def test_rate_limit_error_is_retried(self):
         class RateLimitExceeded(Exception):
@@ -485,6 +524,18 @@ class ZRunnerMergeTests(unittest.TestCase):
             pools = self.runner.dex_pools("MOON")
         self.assertEqual(pools["bsc"]["addr"], correct)
         lookup.assert_called_once_with("MOON", "bsc", [correct])
+
+    def test_coincarp_contract_fallback_is_added_without_removing_coingecko_addresses(self):
+        coingecko = "0x" + "a" * 40
+        coincarp = "0x" + "b" * 40
+        with mock.patch.object(self.runner, "_orig_dex_pools", return_value={}), \
+             mock.patch.object(self.runner, "SYM_ADDR", {"MOON": {"bsc": [coingecko]}}), \
+             mock.patch.object(bot, "COINCARP_ADDR", {"MOON": {"bsc": [coincarp]}}), \
+             mock.patch.object(bot, "CHAINS", ["bsc"]), \
+             mock.patch.object(bot, "contract_is_verified", return_value=False), \
+             mock.patch.object(self.runner, "pool_by_address", return_value=None) as lookup:
+            self.runner.dex_pools("MOON")
+        lookup.assert_called_once_with("MOON", "bsc", sorted([coingecko, coincarp]))
 
     def test_address_lookup_discards_unlisted_contracts(self):
         correct = "0x" + "c" * 40

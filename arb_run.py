@@ -144,14 +144,18 @@ def pool_by_address(symbol: str, chain: str, addresses: list[str]) -> dict | Non
 
 def dex_pools(symbol: str) -> dict[str, dict]:
     result = _orig_dex_pools(symbol)
-    for chain, addresses in SYM_ADDR.get(symbol.upper(), {}).items():
+    addresses_by_chain: dict[str, set[str]] = {}
+    for source in (SYM_ADDR.get(symbol.upper(), {}), m.COINCARP_ADDR.get(symbol.upper(), {})):
+        for chain, addresses in source.items():
+            addresses_by_chain.setdefault(chain, set()).update(addresses)
+    for chain, address_set in addresses_by_chain.items():
         if chain not in m.CHAINS:
             continue
         current = result.get(chain)
         if current and m.contract_is_verified(chain, current["addr"], symbol):
             continue
         try:
-            record = pool_by_address(symbol, chain, addresses)
+            record = pool_by_address(symbol, chain, sorted(address_set))
         except Exception as exc:
             print(f"address lookup skipped {symbol}/{chain} ({type(exc).__name__})")
             continue

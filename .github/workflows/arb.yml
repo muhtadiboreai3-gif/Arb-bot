@@ -41,6 +41,7 @@ jobs:
           EXCHANGE_CREDENTIALS_JSON: ${{ secrets.EXCHANGE_CREDENTIALS_JSON }}
           COINGECKO_API_KEY: ${{ secrets.COINGECKO_API_KEY }}
           KYBER_API_KEY: ${{ secrets.KYBER_API_KEY }}
+          COINCARP_DISCOVERY: "1"
           COINGECKO_API_BASE: ${{ vars.COINGECKO_API_BASE }}
           KYBER_API_BASE: ${{ vars.KYBER_API_BASE }}
           CHAIN_CONFIG_JSON: ${{ vars.CHAIN_CONFIG_JSON }}
