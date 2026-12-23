@@ -177,6 +177,48 @@ class ExchangeRetryTests(unittest.TestCase):
             self.assertEqual(bot.CEX_DIAGNOSTICS["alpha"]["status"], "ok")
 
 
+class CcxtTransportTests(unittest.TestCase):
+    def test_connection_pool_is_bounded_at_configured_size(self):
+        session = mock.Mock()
+        exchange = mock.Mock(session=session)
+        adapters = []
+
+        def adapter(**kwargs):
+            adapters.append(kwargs)
+            return object()
+
+        with mock.patch.object(bot, "CCXT_POOL_SIZE", 64), mock.patch.object(
+            bot, "HTTPAdapter", side_effect=adapter
+        ):
+            self.assertIs(bot.configure_ccxt_pool(exchange), exchange)
+
+        self.assertEqual([call.args[0] for call in session.mount.call_args_list], ["https://", "http://"])
+        self.assertEqual(len(adapters), 2)
+        self.assertTrue(all(row["pool_connections"] == 64 and row["pool_maxsize"] == 64 for row in adapters))
+        self.assertTrue(all(row["pool_block"] and row["max_retries"] == 0 for row in adapters))
+
+    def test_only_binance_bulk_tickers_use_ccxt_rolling_mode(self):
+        class FakeExchange:
+            has = {"fetchTickers": True}
+
+            def __init__(self, exchange_id):
+                self.id = exchange_id
+                self.calls = []
+
+            def fetch_tickers(self, symbols, params=None):
+                self.calls.append((symbols, params))
+                return {}
+
+        binance = FakeExchange("binance")
+        bybit = FakeExchange("bybit")
+        with mock.patch.object(bot, "CCXT_BINANCE_ROLLING_WINDOW", True):
+            bot.get_tickers(binance, ["ABC/USDT"])
+            bot.get_tickers(bybit, ["XYZ/USDT"])
+
+        self.assertEqual(binance.calls, [(["ABC/USDT"], {"rolling": True})])
+        self.assertEqual(bybit.calls, [(["XYZ/USDT"], None)])
+
+
 class NetworkSafetyTests(unittest.TestCase):
     def setUp(self):
         self.expected = "0x" + "1" * 40

@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin, urlparse
 import requests
+from requests.adapters import HTTPAdapter
 from lbank_v3 import LBankV3
 try:
     import ccxt
@@ -100,6 +101,8 @@ ORDERBOOK_DEPTH = max(1, min(500, int(envf("ORDERBOOK_DEPTH", 100))))
 BUDGET_MIN, COOLDOWN_MIN = max(1, envf("RUN_BUDGET_MIN", 4)), envf("COOLDOWN_MIN", 60)
 NEG_CACHE_H, THREADS = envf("NO_DEX_CACHE_HOURS", 6), max(1, int(envf("THREADS", 6)))
 CEX_WORKERS = max(1, min(12, int(envf("CEX_WORKERS", max(1, min(12, len(EXCHANGES)))))))
+CCXT_POOL_SIZE = max(1, min(64, int(envf("CCXT_POOL_SIZE", 64))))
+CCXT_BINANCE_ROLLING_WINDOW = env("CCXT_BINANCE_ROLLING_WINDOW", "1") == "1"
 DIAG_EVERY_MIN = max(0.0, envf("DIAG_EVERY_MIN", 1))
 MAX_CEX_RETRIES = max(0, min(1, int(envf("MAX_CEX_RETRIES", 1))))
 BLOCKLIST = {x.strip().upper() for x in env("BLOCKLIST", "USDT,USDC,BUSD,DAI,TUSD,USDP,FDUSD").split(",") if x.strip()}
@@ -257,6 +260,21 @@ def exchange_id(requested: str) -> str:
     return aliases.get(requested, requested) if aliases.get(requested, requested) in known else requested
 
 
+def configure_ccxt_pool(exchange: Any) -> Any:
+    """Give CCXT's synchronous requests session a bounded reusable HTTP pool."""
+    session = getattr(exchange, "session", None)
+    mount = getattr(session, "mount", None)
+    if callable(mount):
+        for scheme in ("https://", "http://"):
+            mount(scheme, HTTPAdapter(
+                pool_connections=CCXT_POOL_SIZE,
+                pool_maxsize=CCXT_POOL_SIZE,
+                max_retries=0,
+                pool_block=True,
+            ))
+    return exchange
+
+
 def create_exchange(requested: str):
     if requested == "lbank":
         return "lbank", LBankV3()
@@ -269,7 +287,7 @@ def create_exchange(requested: str):
     if isinstance(creds, dict): params.update(creds)
     if eid == "bingx":
         params.setdefault("apiKey", BINGX_KEY); params.setdefault("secret", BINGX_SECRET)
-    return eid, constructor(params)
+    return eid, configure_ccxt_pool(constructor(params))
 
 
 def spot_symbols(exchange: Any) -> list[str]:
@@ -335,8 +353,24 @@ def get_tickers(exchange: Any, symbols: list[str]) -> dict:
         found = {}
         consecutive_failures = 0
         for offset in range(0, len(symbols), 100):
+            batch_symbols = symbols[offset:offset+100]
+            # CCXT exposes Binance's rolling 24-hour ticker as rolling=True.
+            # Keep it scoped to Binance spot; other venues retain their existing
+            # bulk ticker endpoint and request-rate behavior.
+            rolling_params = (
+                {"rolling": True}
+                if exchange.id == "binance" and CCXT_BINANCE_ROLLING_WINDOW else None
+            )
             try:
-                batch = retry_exchange_call(lambda: exchange.fetch_tickers(symbols[offset:offset+100]), exchange.id, "bulk ticker")
+                if rolling_params:
+                    batch = retry_exchange_call(
+                        lambda: exchange.fetch_tickers(batch_symbols, params=rolling_params),
+                        exchange.id, "rolling bulk ticker",
+                    )
+                else:
+                    batch = retry_exchange_call(
+                        lambda: exchange.fetch_tickers(batch_symbols), exchange.id, "bulk ticker",
+                    )
                 if isinstance(batch, dict): found.update(batch)
                 consecutive_failures = 0
             except TypeError:

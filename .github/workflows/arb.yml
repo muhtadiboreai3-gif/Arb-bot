@@ -41,6 +41,7 @@ jobs:
           EXCHANGE_CREDENTIALS_JSON: ${{ secrets.EXCHANGE_CREDENTIALS_JSON }}
           COINGECKO_API_KEY: ${{ secrets.COINGECKO_API_KEY }}
           KYBER_API_KEY: ${{ secrets.KYBER_API_KEY }}
+          JUPITER_API_KEY: ${{ secrets.JUPITER_API_KEY }}
           COINCARP_DISCOVERY: "1"
           COINGECKO_API_BASE: ${{ vars.COINGECKO_API_BASE }}
           KYBER_API_BASE: ${{ vars.KYBER_API_BASE }}
@@ -87,6 +88,8 @@ jobs:
           MAX_SYMBOLS: "0"
           MAX_ALERTS: ${{ vars.MAX_ALERTS }}
           MAX_MARKETS_PER_EXCHANGE: ${{ vars.MAX_MARKETS_PER_EXCHANGE }}
+          CCXT_POOL_SIZE: "64"
+          CCXT_BINANCE_ROLLING_WINDOW: "1"
           RUN_BUDGET_MIN: "11"
           COOLDOWN_MIN: ${{ vars.COOLDOWN_MIN }}
           NO_DEX_CACHE_HOURS: ${{ vars.NO_DEX_CACHE_HOURS }}
