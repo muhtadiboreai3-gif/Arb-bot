@@ -62,6 +62,30 @@ class DexSearchTests(unittest.TestCase):
         with mock.patch.object(bot.requests, "get", side_effect=AssertionError("HTTP must not be called")):
             self.assertEqual(bot.dex_pools("O"), {})
 
+    def test_dexscreener_profiles_and_boosts_resolve_to_watch_symbols(self):
+        token = "0x" + "a" * 40
+        pair = {"baseToken": {"address": token, "symbol": "NEWX"}}
+        def request(url, **kwargs):
+            response = mock.Mock()
+            if "/tokens/v1/" in url:
+                response.json.return_value = [pair]
+            else:
+                response.json.return_value = [
+                    {"chainId": "base", "tokenAddress": token},
+                    {"chainId": "unsupported-chain", "tokenAddress": token},
+                ]
+            response.raise_for_status.return_value = None
+            return response
+        state = {}
+        with mock.patch.object(bot, "CHAINS", ["base"]), \
+             mock.patch.object(bot, "LIMITER_DEX_DISCOVERY") as limiter, \
+             mock.patch.object(bot.LIMITER_DEX, "wait"), \
+             mock.patch.object(bot.requests, "get", side_effect=request):
+            symbols = bot.load_dexscreener_discovery(state)
+        self.assertEqual(symbols, {"NEWX"})
+        self.assertEqual(state["dexscreener_discovery"]["resolved_tokens"], 1)
+        self.assertEqual(limiter.wait.call_count, len(bot.DEXS_DISCOVERY_FEEDS))
+
 
 class DexQueryDiagnosticsTests(unittest.TestCase):
     def test_completed_failed_and_successful_queries_are_counted(self):
