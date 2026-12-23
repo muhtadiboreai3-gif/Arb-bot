@@ -440,6 +440,15 @@ class ActualDepthTests(unittest.TestCase):
                 bot.confirmed_net("dex2cex", "bingx", "ABC", "bsc", pool, 1, 1.1, 0, object(), "ABC/USDT")
         self.assertEqual(depth.call_args.args[2], 15)
 
+    def test_orderbook_checks_use_configured_deeper_snapshot(self):
+        exchange = mock.Mock(id="testcex", has={"fetchOrderBook": True})
+        exchange.fetch_order_book.return_value = {"bids": [[1, 20]], "asks": [[1.1, 20]]}
+        with mock.patch.multiple(bot, TRADE_SIZE=10, ORDERBOOK_DEPTH=123):
+            self.assertEqual(bot.orderbook_prices(exchange, "ABC/USDT"), (1, 1.1))
+            self.assertEqual(bot.orderbook_sell_vwap(exchange, "ABC/USDT", 5), 1)
+        self.assertEqual(exchange.fetch_order_book.call_count, 2)
+        self.assertEqual([call.kwargs["limit"] for call in exchange.fetch_order_book.call_args_list], [123, 123])
+
 
 class TelegramTests(unittest.TestCase):
     def test_alert_names_currency_and_buy_sell_venues(self):
@@ -465,6 +474,24 @@ class TelegramTests(unittest.TestCase):
         payload = post.call_args.kwargs["json"]
         self.assertEqual(payload["text"], "ABC | شراء من: KyberSwap (BSC) | بيع إلى: BingX\nXYZ | شراء من: BingX | بيع إلى: KyberSwap (BSC)")
         self.assertEqual(set(payload), {"chat_id", "text", "disable_web_page_preview"})
+
+    def test_long_alert_batch_is_split_under_telegram_utf16_limit(self):
+        alerts = ["🪙" + "A" * 2000, "⚠️" + "B" * 2000, "🧪" + "C" * 5000]
+        responses = []
+        for _ in range(len(bot.split_telegram_messages(alerts))):
+            response = mock.Mock(ok=True, status_code=200)
+            response.json.return_value = {"ok": True}
+            responses.append(response)
+        with mock.patch.object(bot, "TG_TOKEN", "test-token"), mock.patch.object(
+            bot, "TG_CHAT", "test-chat"
+        ), mock.patch.object(bot.requests, "post", side_effect=responses) as post, mock.patch.object(
+            bot.time, "sleep"
+        ):
+            self.assertTrue(bot.send_alerts(alerts))
+        sent = [call.kwargs["json"]["text"] for call in post.call_args_list]
+        self.assertGreater(len(sent), 1)
+        self.assertTrue(all(bot._utf16_units(text) <= 3900 for text in sent))
+        self.assertEqual("".join(sent).replace("\n", ""), "".join(alerts))
 
     def test_rejected_telegram_send_returns_false(self):
         response = mock.Mock(ok=False, status_code=500)

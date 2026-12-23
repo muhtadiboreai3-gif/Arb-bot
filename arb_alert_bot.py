@@ -93,6 +93,7 @@ AMBIG_MIN_LIQ = envf("AMBIG_MIN_LIQ_USD", 5000)
 MAX_SYMBOLS = max(0, int(envf("MAX_SYMBOLS", 0)))  # 0 means rotate through all detected symbols.
 MAX_ALERTS = max(1, int(envf("MAX_ALERTS", 15)))
 MAX_MARKETS_PER_EXCHANGE = max(1, int(envf("MAX_MARKETS_PER_EXCHANGE", 2500)))
+ORDERBOOK_DEPTH = max(1, min(500, int(envf("ORDERBOOK_DEPTH", 100))))
 BUDGET_MIN, COOLDOWN_MIN = max(1, envf("RUN_BUDGET_MIN", 4)), envf("COOLDOWN_MIN", 60)
 NEG_CACHE_H, THREADS = envf("NO_DEX_CACHE_HOURS", 6), max(1, int(envf("THREADS", 6)))
 CEX_WORKERS = max(1, min(12, int(envf("CEX_WORKERS", max(1, min(12, len(EXCHANGES)))))))
@@ -419,7 +420,7 @@ def orderbook_prices(exchange: Any, pair: str) -> tuple[float,float] | None:
     """Return fillable quote-size VWAP per side; an unavailable side is zero."""
     if not cap(exchange, "fetchOrderBook") or TRADE_SIZE <= 0: return None
     try:
-        book = exchange.fetch_order_book(pair, limit=20)
+        book = exchange.fetch_order_book(pair, limit=ORDERBOOK_DEPTH)
     except Exception as exc:
         print(f"{exchange.id} order book unavailable ({type(exc).__name__})", file=sys.stderr)
         return None
@@ -443,7 +444,7 @@ def orderbook_prices(exchange: Any, pair: str) -> tuple[float,float] | None:
 def orderbook_sell_vwap(exchange: Any, pair: str, base_amount: float) -> float | None:
     """Executable bid VWAP for the entire base quantity obtained from Kyber."""
     if not cap(exchange, "fetchOrderBook") or base_amount <= 0: return None
-    try: book = exchange.fetch_order_book(pair, limit=20)
+    try: book = exchange.fetch_order_book(pair, limit=ORDERBOOK_DEPTH)
     except Exception as exc:
         print(f"{exchange.id} sell order book unavailable ({type(exc).__name__})", file=sys.stderr)
         return None
@@ -1110,23 +1111,72 @@ def format_alert(row: tuple) -> str:
     return f"{symbol} | شراء من: {buy} | بيع إلى: {sell}"
 
 
+def _utf16_units(text: str) -> int:
+    return len(text.encode("utf-16-le")) // 2
+
+
+def split_telegram_messages(alerts: list[str], limit: int = 3900) -> list[str]:
+    """Pack alerts into Telegram-safe messages, splitting only oversized alerts."""
+    if limit < 2:
+        raise ValueError("Telegram message limit must be at least two UTF-16 units")
+    messages: list[str] = []
+    current = ""
+    for alert in alerts:
+        remaining = str(alert).strip()
+        while remaining:
+            separator = "\n" if current else ""
+            room = limit - _utf16_units(current + separator)
+            if room <= 0:
+                messages.append(current)
+                current = ""
+                continue
+            used = 0
+            end = 0
+            for char in remaining:
+                cost = 2 if ord(char) > 0xFFFF else 1
+                if used + cost > room:
+                    break
+                used += cost
+                end += 1
+            if end == len(remaining):
+                current += separator + remaining
+                remaining = ""
+            else:
+                if end == 0:
+                    if current:
+                        messages.append(current)
+                        current = ""
+                        continue
+                    raise ValueError("Telegram message limit cannot fit the next character")
+                current += separator + remaining[:end]
+                remaining = remaining[end:]
+                messages.append(current)
+                current = ""
+    if current:
+        messages.append(current)
+    return messages
+
+
 def send_alerts(alerts: list[str]) -> bool:
-    text="\n".join(alerts)
-    if not text: return False
+    messages = split_telegram_messages(alerts)
+    if not messages: return False
     if not TG_TOKEN or not TG_CHAT:
         print("Telegram credentials missing; verified route alerts follow:", file=sys.stderr)
-        print(text); return False
-    try:
-        response=requests.post(f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage",json={"chat_id":TG_CHAT,"text":text,"disable_web_page_preview":True},timeout=20)
-        if not response.ok:
-            print(f"Telegram send failed: HTTP {response.status_code}",file=sys.stderr); return False
-        body=response.json()
-        if not isinstance(body,dict) or body.get("ok") is not True:
-            print("Telegram send failed: API did not confirm delivery",file=sys.stderr); return False
-        print(f"Telegram accepted {len(alerts)} verified route alert(s)")
-        return True
-    except Exception as exc:
-        print(f"Telegram send failed ({type(exc).__name__})",file=sys.stderr); return False
+        print("\n---\n".join(messages)); return False
+    for index, text in enumerate(messages):
+        try:
+            response=requests.post(f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage",json={"chat_id":TG_CHAT,"text":text,"disable_web_page_preview":True},timeout=20)
+            if not response.ok:
+                print(f"Telegram send failed: HTTP {response.status_code} (message {index + 1}/{len(messages)})",file=sys.stderr); return False
+            body=response.json()
+            if not isinstance(body,dict) or body.get("ok") is not True:
+                print(f"Telegram send failed: API did not confirm delivery (message {index + 1}/{len(messages)})",file=sys.stderr); return False
+        except Exception as exc:
+            print(f"Telegram send failed ({type(exc).__name__}; message {index + 1}/{len(messages)})",file=sys.stderr); return False
+        if index + 1 < len(messages):
+            time.sleep(1)
+    print(f"Telegram accepted {len(alerts)} verified route alert(s) across {len(messages)} message(s)")
+    return True
 
 
 def verify_wallet(alerts: list[tuple]) -> list[tuple]:
