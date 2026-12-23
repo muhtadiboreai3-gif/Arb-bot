@@ -1393,7 +1393,7 @@ def load_geckoterminal_discovery(state: dict) -> set[str]:
     if now - num(cache.get("fetched_at")) < GECKOTERMINAL_CACHE_TTL:
         return {_coincarp_symbol(value) for value in cache.get("symbols", []) if _coincarp_symbol(value)}
 
-    page = max(1, min(10, int(num(cache.get("next_page"), 1))))
+    page = max(1, min(10, int(num(cache.get("next_page")) or 1)))
     symbols: set[str] = set()
     included_count = 0
     for endpoint in ("networks/trending_pools", "networks/new_pools"):
