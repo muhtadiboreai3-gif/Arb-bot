@@ -86,6 +86,23 @@ class DexSearchTests(unittest.TestCase):
         self.assertEqual(state["dexscreener_discovery"]["resolved_tokens"], 1)
         self.assertEqual(limiter.wait.call_count, len(bot.DEXS_DISCOVERY_FEEDS))
 
+    def test_geckoterminal_trending_and_new_pools_add_only_supported_token_symbols(self):
+        good = {"type": "token", "id": "base_0x" + "b" * 40, "attributes": {"symbol": "GECKO"}}
+        bad = {"type": "token", "id": "unknown_0x" + "c" * 40, "attributes": {"symbol": "NOPE"}}
+        def request(url, **kwargs):
+            response = mock.Mock()
+            response.json.return_value = {"included": [good, bad]}
+            response.raise_for_status.return_value = None
+            return response
+        state = {}
+        with mock.patch.object(bot, "CHAINS", ["base"]), \
+             mock.patch.object(bot, "LIMITER_GECKOTERMINAL") as limiter, \
+             mock.patch.object(bot.requests, "get", side_effect=request):
+            symbols = bot.load_geckoterminal_discovery(state)
+        self.assertEqual(symbols, {"GECKO"})
+        self.assertEqual(limiter.wait.call_count, 2)
+        self.assertEqual(state["geckoterminal_discovery"]["next_page"], 2)
+
 
 class DexQueryDiagnosticsTests(unittest.TestCase):
     def test_completed_failed_and_successful_queries_are_counted(self):
