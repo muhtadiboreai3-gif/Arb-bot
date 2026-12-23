@@ -208,7 +208,7 @@ class CoinCarpTests(unittest.TestCase):
             symbol = "AAA" if url.endswith("/aaa/") else "BBB"
             return f'<h2><small class="nameSymbol">{symbol}</small></h2>'
         with mock.patch.multiple(bot, COINCARP_ENABLED=True, CG_READY=True,
-                                 CG_SYMBOLS={"AAA", "BBB"}, COINCARP_MAX_DETAIL_FETCHES=1), \\
+                                 CG_SYMBOLS={"AAA", "BBB"}, COINCARP_MAX_DETAIL_FETCHES=1), \
              mock.patch.object(bot, "fetch_coincarp_html", side_effect=detail) as fetch:
             bot.load_coincarp(state, {"AAA", "BBB"})
             self.assertEqual(fetch.call_count, 1)
