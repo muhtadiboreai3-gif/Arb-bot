@@ -437,6 +437,77 @@ class LiquidityVolumeTests(unittest.TestCase):
         self.assertEqual(pools["solana"]["txn"], 0)
 
 
+class OrderbookBatchTests(unittest.TestCase):
+    def test_books_overlap_across_exchanges_but_stay_serial_within_each(self):
+        barrier = threading.Barrier(2, timeout=3)
+        lock = threading.Lock()
+        active = {"alpha": 0, "beta": 0}
+        maximum = {"alpha": 0, "beta": 0}
+        first_request = set()
+        clients = {name: mock.Mock(id=name) for name in active}
+
+        def read_book(client, pair):
+            exchange = client.id
+            with lock:
+                active[exchange] += 1
+                maximum[exchange] = max(maximum[exchange], active[exchange])
+                wait_for_peer = exchange not in first_request
+                first_request.add(exchange)
+            try:
+                if wait_for_peer:
+                    barrier.wait()
+                time.sleep(0.01)
+                return (1.0, 1.1)
+            finally:
+                with lock:
+                    active[exchange] -= 1
+
+        with mock.patch.object(bot, "CEX_WORKERS", 2), \
+             mock.patch.object(bot, "new_orderbook_client", side_effect=lambda name, fallback: (clients[name], True)), \
+             mock.patch.object(bot, "orderbook_prices", side_effect=read_book):
+            cache, metrics = bot.fetch_orderbook_batch(
+                {"alpha": ["A/USDT", "A/USDT", "B/USDT"], "beta": ["C/USDT"]},
+                clients,
+            )
+
+        self.assertEqual(metrics["requested"], 3)
+        self.assertEqual(metrics["succeeded"], 3)
+        self.assertEqual(metrics["failed"], 0)
+        self.assertEqual(metrics["workers"], 2)
+        self.assertEqual(maximum, {"alpha": 1, "beta": 1})
+        self.assertEqual(len(cache), 3)
+
+    def test_worker_failure_is_isolated_from_other_exchanges(self):
+        clients = {name: mock.Mock(id=name) for name in ("alpha", "beta")}
+        with mock.patch.object(bot, "CEX_WORKERS", 2), \
+             mock.patch.object(bot, "new_orderbook_client", side_effect=lambda name, fallback: (
+                 (_ for _ in ()).throw(RuntimeError("simulated setup failure"))
+                 if name == "alpha" else (clients[name], True)
+             )), \
+             mock.patch.object(bot, "orderbook_prices", return_value=(1.0, 1.1)):
+            cache, metrics = bot.fetch_orderbook_batch(
+                {"alpha": ["A/USDT"], "beta": ["B/USDT"]}, clients,
+            )
+
+        self.assertIsNone(cache[("alpha", "A/USDT")])
+        self.assertEqual(cache[("beta", "B/USDT")], (1.0, 1.1))
+        self.assertEqual(metrics["by_exchange"]["alpha"]["failed"], 1)
+        self.assertEqual(metrics["by_exchange"]["beta"]["succeeded"], 1)
+
+    def test_orderbook_client_reinitializes_using_original_exchange_alias(self):
+        fallback = mock.Mock(id="gate")
+        fresh = mock.Mock(id="gate")
+        with mock.patch.object(bot, "EXCHANGE_REQUEST_NAMES", {"gate": "gateio"}), \
+             mock.patch.object(bot, "create_exchange", return_value=("gate", fresh)) as create, \
+             mock.patch.object(bot, "retry_exchange_call", side_effect=lambda call, *args: call()) as retry:
+            client, reinitialized = bot.new_orderbook_client("gate", fallback)
+
+        self.assertIs(client, fresh)
+        self.assertTrue(reinitialized)
+        create.assert_called_once_with("gateio")
+        retry.assert_called_once()
+
+
 class ActualDepthTests(unittest.TestCase):
     def test_confirmed_quote_applies_extra_meme_slippage(self):
         pool = {"addr": "0x" + "1" * 40, "risky": True}
@@ -485,6 +556,37 @@ class ActualDepthTests(unittest.TestCase):
             self.assertEqual(bot.orderbook_sell_vwap(exchange, "ABC/USDT", 5), 1)
         self.assertEqual(exchange.fetch_order_book.call_count, 2)
         self.assertEqual([call.kwargs["limit"] for call in exchange.fetch_order_book.call_args_list], [123, 123])
+
+    def test_orderbook_retries_only_with_configured_bounded_policy(self):
+        class RateLimitExceeded(Exception):
+            pass
+
+        exchange = mock.Mock(id="testcex", has={"fetchOrderBook": True})
+        exchange.fetch_order_book.side_effect = [
+            RateLimitExceeded("rate limit"),
+            {"bids": [[1, 20]], "asks": [[1.1, 20]]},
+        ]
+        with mock.patch.object(bot, "MAX_CEX_RETRIES", 1), mock.patch.object(bot.time, "sleep") as sleep:
+            result = bot.orderbook_prices(exchange, "ABC/USDT")
+
+        self.assertEqual(result, (1.0, 1.1))
+        self.assertEqual(exchange.fetch_order_book.call_count, 2)
+        sleep.assert_called_once_with(10)
+
+    def test_sell_orderbook_uses_the_same_bounded_retry_policy(self):
+        class RateLimitExceeded(Exception):
+            pass
+
+        exchange = mock.Mock(id="testcex", has={"fetchOrderBook": True})
+        exchange.fetch_order_book.side_effect = [
+            RateLimitExceeded("rate limit"), {"bids": [[1, 10]], "asks": []},
+        ]
+        with mock.patch.object(bot, "MAX_CEX_RETRIES", 1), mock.patch.object(bot.time, "sleep") as sleep:
+            result = bot.orderbook_sell_vwap(exchange, "ABC/USDT", 5)
+
+        self.assertEqual(result, 1.0)
+        self.assertEqual(exchange.fetch_order_book.call_count, 2)
+        sleep.assert_called_once_with(10)
 
 
 class TelegramTests(unittest.TestCase):

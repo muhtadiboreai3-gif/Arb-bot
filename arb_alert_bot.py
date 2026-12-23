@@ -140,6 +140,7 @@ LIMITER_COINCARP = Limiter(1.0)
 
 CEX_DIAGNOSTICS: dict[str, dict] = {}
 COINCARP_ADDR: dict[str, dict[str, list[str]]] = {}
+EXCHANGE_REQUEST_NAMES: dict[str, str] = {}
 
 def cex_diag(exchange: str) -> dict:
     return CEX_DIAGNOSTICS.setdefault(exchange, {"status":"starting", "markets":0,
@@ -393,29 +394,39 @@ def fetch_exchange(requested: str):
 def fetch_exchange_batch(requested_exchanges: list[str]) -> tuple[dict,dict,dict]:
     books, exchanges, currencies = {}, {}, {}
     if not requested_exchanges: return books, exchanges, currencies
+    EXCHANGE_REQUEST_NAMES.clear()
 
     def load_one(requested: str):
+        started = time.monotonic()
         cex_diag(requested)
         try:
             eid, exchange, market_data = fetch_exchange(requested)
             funding_data = load_currencies(eid, exchange) if market_data else {}
-            return requested, eid, exchange, market_data, funding_data, None
+            return requested, eid, exchange, market_data, funding_data, None, time.monotonic() - started
         except Exception as exc:
-            return requested, None, None, {}, {}, exc
+            return requested, None, None, {}, {}, exc, time.monotonic() - started
 
     workers = min(CEX_WORKERS, len(requested_exchanges))
     print(f"CEX initialization: exchanges={len(requested_exchanges)} parallel_workers={workers}")
     with ThreadPoolExecutor(max_workers=workers) as executor:
-        for requested, eid, exchange, market_data, funding_data, error in executor.map(load_one, requested_exchanges):
+        for requested, eid, exchange, market_data, funding_data, error, elapsed in executor.map(load_one, requested_exchanges):
             diag = cex_diag(requested)
+            diag["initialization_seconds"] = round(elapsed, 3)
             if error is not None:
                 diag["status"] = "failed"
                 print(f"{requested} skipped ({record_cex_failure(requested, error)})", file=sys.stderr)
             elif market_data:
                 books[eid] = market_data; exchanges[eid] = exchange; currencies[eid] = funding_data
+                EXCHANGE_REQUEST_NAMES[eid] = requested
                 diag["status"] = "partial" if diag["failure_reason"] else "ok"
             else:
                 diag["status"] = "no_spot_markets"
+            print("cex_exchange_timing:", json.dumps({
+                "exchange": requested, "status": diag["status"],
+                "markets": diag["markets"], "eligible_spot_markets": diag["eligible_spot_markets"],
+                "tickers_received": diag["tickers_received"],
+                "elapsed_seconds": diag["initialization_seconds"],
+            }, sort_keys=True), flush=True)
     return books, exchanges, currencies
 
 
@@ -423,7 +434,10 @@ def orderbook_prices(exchange: Any, pair: str) -> tuple[float,float] | None:
     """Return fillable quote-size VWAP per side; an unavailable side is zero."""
     if not cap(exchange, "fetchOrderBook") or TRADE_SIZE <= 0: return None
     try:
-        book = exchange.fetch_order_book(pair, limit=ORDERBOOK_DEPTH)
+        book = retry_exchange_call(
+            lambda: exchange.fetch_order_book(pair, limit=ORDERBOOK_DEPTH),
+            str(getattr(exchange, "id", "cex")), "order book",
+        )
     except Exception as exc:
         print(f"{exchange.id} order book unavailable ({type(exc).__name__})", file=sys.stderr)
         return None
@@ -447,7 +461,11 @@ def orderbook_prices(exchange: Any, pair: str) -> tuple[float,float] | None:
 def orderbook_sell_vwap(exchange: Any, pair: str, base_amount: float) -> float | None:
     """Executable bid VWAP for the entire base quantity obtained from Kyber."""
     if not cap(exchange, "fetchOrderBook") or base_amount <= 0: return None
-    try: book = exchange.fetch_order_book(pair, limit=ORDERBOOK_DEPTH)
+    try:
+        book = retry_exchange_call(
+            lambda: exchange.fetch_order_book(pair, limit=ORDERBOOK_DEPTH),
+            str(getattr(exchange, "id", "cex")), "sell order book",
+        )
     except Exception as exc:
         print(f"{exchange.id} sell order book unavailable ({type(exc).__name__})", file=sys.stderr)
         return None
@@ -461,6 +479,119 @@ def orderbook_sell_vwap(exchange: Any, pair: str, base_amount: float) -> float |
         remaining -= take
         if remaining <= max(1e-12, base_amount * 1e-8): break
     return proceeds / base_amount if remaining <= max(1e-12, base_amount * 1e-8) and proceeds > 0 else None
+
+
+def new_orderbook_client(exchange_id: str, fallback: Any) -> tuple[Any, bool]:
+    """Give each depth worker an independently rate-limited, thread-owned client."""
+    requested = EXCHANGE_REQUEST_NAMES.get(exchange_id, exchange_id)
+    try:
+        actual_id, client = create_exchange(requested)
+        if actual_id != exchange_id:
+            raise RuntimeError("exchange alias changed during depth client setup")
+        retry_exchange_call(client.load_markets, exchange_id, "order book market load")
+        return client, True
+    except Exception as exc:
+        print(
+            f"{exchange_id} order book client reinitialization failed ({type(exc).__name__}); "
+            "using its idle initialized client",
+            file=sys.stderr,
+        )
+        return fallback, False
+
+
+def fetch_orderbook_batch(
+    requests_by_exchange: dict[str, Any], exchanges: dict[str, Any]
+) -> tuple[dict[tuple[str, str], tuple[float, float] | None], dict]:
+    """Fetch unique books in parallel across exchanges, serially within each exchange."""
+    groups = {
+        exchange_id: sorted({str(pair).strip() for pair in pairs if str(pair).strip()})
+        for exchange_id, pairs in requests_by_exchange.items()
+        if exchange_id in exchanges
+    }
+    groups = {exchange_id: pairs for exchange_id, pairs in groups.items() if pairs}
+    planned = sum(len(pairs) for pairs in groups.values())
+    if not planned:
+        return {}, {"requested": 0, "succeeded": 0, "failed": 0, "workers": 0,
+                    "elapsed_seconds": 0.0, "by_exchange": {}}
+
+    started = time.monotonic()
+    workers = min(CEX_WORKERS, len(groups))
+    print("orderbook_batch_start:", json.dumps({
+        "requested": planned, "exchanges": {key: len(value) for key, value in sorted(groups.items())},
+        "workers": workers, "one_worker_per_exchange": True,
+    }, sort_keys=True), flush=True)
+
+    def fetch_exchange_group(exchange_id: str, pairs: list[str]):
+        group_started = time.monotonic()
+        print("orderbook_exchange_start:", json.dumps({
+            "exchange": exchange_id, "requested": len(pairs),
+        }, sort_keys=True), flush=True)
+        client, reinitialized = new_orderbook_client(exchange_id, exchanges[exchange_id])
+        client_setup_seconds = time.monotonic() - group_started
+        print("orderbook_client_ready:", json.dumps({
+            "exchange": exchange_id, "reinitialized": reinitialized,
+            "setup_seconds": round(client_setup_seconds, 3),
+        }, sort_keys=True), flush=True)
+        results = {}
+        succeeded = failed = 0
+        last_report = time.monotonic()
+        for index, pair in enumerate(pairs, 1):
+            depth = orderbook_prices(client, pair) if client is not None else None
+            results[(exchange_id, pair)] = depth
+            if depth is None:
+                failed += 1
+            else:
+                succeeded += 1
+            current = time.monotonic()
+            if index == 1 or index % 100 == 0 or index == len(pairs) or current - last_report >= 30:
+                print("orderbook_progress:", json.dumps({
+                    "exchange": exchange_id, "completed": index, "planned": len(pairs),
+                    "succeeded": succeeded, "failed": failed,
+                    "elapsed_seconds": round(current - group_started, 3),
+                }, sort_keys=True), flush=True)
+                last_report = current
+        elapsed = time.monotonic() - group_started
+        return exchange_id, results, {
+            "requested": len(pairs), "succeeded": succeeded, "failed": failed,
+            "elapsed_seconds": round(elapsed, 3), "client_setup_seconds": round(client_setup_seconds, 3),
+            "client_reinitialized": reinitialized,
+        }
+
+    cache: dict[tuple[str, str], tuple[float, float] | None] = {}
+    by_exchange = {}
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        futures = {
+            executor.submit(fetch_exchange_group, exchange_id, pairs): exchange_id
+            for exchange_id, pairs in groups.items()
+        }
+        for future in as_completed(futures):
+            exchange_id = futures[future]
+            try:
+                returned_id, results, metrics = future.result()
+                cache.update(results)
+                by_exchange[returned_id] = metrics
+            except Exception as exc:
+                print(f"{exchange_id} order book worker failed ({type(exc).__name__})", file=sys.stderr)
+                cache.update({(exchange_id, pair): None for pair in groups[exchange_id]})
+                by_exchange[exchange_id] = {
+                    "requested": len(groups[exchange_id]), "succeeded": 0,
+                    "failed": len(groups[exchange_id]), "elapsed_seconds": None,
+                    "client_setup_seconds": None, "client_reinitialized": False,
+                }
+            print("orderbook_exchange_complete:", json.dumps({
+                "exchange": exchange_id, **by_exchange[exchange_id],
+            }, sort_keys=True), flush=True)
+
+    metrics = {
+        "requested": planned,
+        "succeeded": sum(row["succeeded"] for row in by_exchange.values()),
+        "failed": sum(row["failed"] for row in by_exchange.values()),
+        "workers": workers,
+        "elapsed_seconds": round(time.monotonic() - started, 3),
+        "by_exchange": by_exchange,
+    }
+    print("orderbook_batch_complete:", json.dumps(metrics, sort_keys=True), flush=True)
+    return cache, metrics
 
 
 def load_currencies(exchange_id: str, exchange) -> dict:
@@ -1184,16 +1315,33 @@ def send_alerts(alerts: list[str]) -> bool:
 
 def verify_wallet(alerts: list[tuple]) -> list[tuple]:
     confirmed=[]
-    for row in sorted(alerts,key=lambda item:-item[0])[:WALLET_MAX]:
+    rows=sorted(alerts,key=lambda item:-item[0])[:WALLET_MAX]
+    started=time.monotonic(); failed=skipped=below_threshold=0
+    for index,row in enumerate(rows,1):
         rough,symbol,ex,chain,direction,bid,ask,exact,dex_price,pool,risky,network,exchange_obj,pair=row
-        if not CHAIN_CONFIG.get(chain,{}).get("solana") and not CHAIN_CONFIG.get(chain,{}).get("kyber_chain"): continue
-        pool["risky"]=risky
-        extra=network.get("fee_usd",0) if direction=="cex2dex" else 0
-        try: actual=confirmed_net(direction,ex,symbol,chain,pool,bid,ask,extra,exchange_obj,pair)
-        except Exception as exc:
-            print(f"route confirmation failed {symbol}/{chain} ({failure_label(exc)})",file=sys.stderr); continue
-        threshold=profit_threshold(risky)
-        if actual>0 and actual>=threshold: confirmed.append((actual,)+row[1:])
+        if not CHAIN_CONFIG.get(chain,{}).get("solana") and not CHAIN_CONFIG.get(chain,{}).get("kyber_chain"):
+            skipped+=1
+        else:
+            pool["risky"]=risky
+            extra=network.get("fee_usd",0) if direction=="cex2dex" else 0
+            try: actual=confirmed_net(direction,ex,symbol,chain,pool,bid,ask,extra,exchange_obj,pair)
+            except Exception as exc:
+                failed+=1
+                print(f"route confirmation failed {symbol}/{chain} ({failure_label(exc)})",file=sys.stderr)
+            else:
+                threshold=profit_threshold(risky)
+                if actual>0 and actual>=threshold: confirmed.append((actual,)+row[1:])
+                else: below_threshold+=1
+        print("route_confirmation_progress:",json.dumps({
+            "completed":index,"planned":len(rows),"confirmed":len(confirmed),
+            "failed":failed,"unsupported_chain":skipped,"below_threshold":below_threshold,
+            "elapsed_seconds":round(time.monotonic()-started,3),
+        },sort_keys=True),flush=True)
+    print("route_confirmation_summary:",json.dumps({
+        "planned":len(rows),"confirmed":len(confirmed),"failed":failed,
+        "unsupported_chain":skipped,"below_threshold":below_threshold,
+        "elapsed_seconds":round(time.monotonic()-started,3),
+    },sort_keys=True),flush=True)
     return confirmed
 
 
@@ -1270,6 +1418,7 @@ def scan_dex_queries(todo: list[str], found: dict, state: dict, now: float) -> d
         "dex_lookup_failures": lookup_failed,
         "dex_queries_deferred": deferred,
         "dex_unprocessed": deferred,
+        "elapsed_seconds": round(time.monotonic() - started_at, 3),
     }
     print("dex_query_summary:", json.dumps(metrics, sort_keys=True))
     return metrics
@@ -1278,8 +1427,11 @@ def scan_dex_queries(todo: list[str], found: dict, state: dict, now: float) -> d
 def main() -> None:
     global BINGX_NETWORKS, COINCARP_ADDR
     if ccxt is None: print("ccxt missing: pip install ccxt",file=sys.stderr); sys.exit(1)
+    run_started=time.monotonic()
     state=load_state(); state.setdefault("cool",{}); state.setdefault("nodex",{})
-    now=time.time(); books,exchanges,currencies=fetch_exchange_batch(EXCHANGES)
+    now=time.time(); cex_started=time.monotonic()
+    books,exchanges,currencies=fetch_exchange_batch(EXCHANGES)
+    cex_elapsed=time.monotonic()-cex_started
     print("cex_diagnostics:",json.dumps(CEX_DIAGNOSTICS,ensure_ascii=False,sort_keys=True))
     if not books: print("no active CEX spot markets found",file=sys.stderr); sys.exit(1)
     if REQUIRE_CONFIRMED_NETWORK:
@@ -1287,6 +1439,7 @@ def main() -> None:
     else:
         BINGX_NETWORKS={}
         print(f"CEX deposit/withdraw availability not checked; unknown withdrawal fee estimate=${UNKNOWN_CEX_WITHDRAW_FEE_USD:.2f} USDT")
+    identity_started=time.monotonic()
     load_coingecko()
 
     volume={}
@@ -1296,6 +1449,7 @@ def main() -> None:
     if MAX_SYMBOLS: symbols=symbols[:MAX_SYMBOLS]
     cex_symbols = {split_multiplier(s)[0] for s in symbols}
     coincarp_symbols, COINCARP_ADDR = load_coincarp(state, cex_symbols)
+    identity_elapsed=time.monotonic()-identity_started
     # Prioritize CoinCarp-discovered assets that have a current CEX market; the
     # existing CEX market universe remains authoritative for executable routes.
     dex_symbols=list(dict.fromkeys(sorted(coincarp_symbols & cex_symbols) + [split_multiplier(s)[0] for s in symbols]))
@@ -1308,19 +1462,27 @@ def main() -> None:
     todo=[s for s in ordered if now-num(state["nodex"].get(s,0))>NEG_CACHE_H*3600]
     print(f"spot symbols={len(symbols)} DEX queries={len(todo)} chains={CHAINS}")
     found={s:{} for s in ordered}
+    dex_started=time.monotonic()
     dex_metrics=scan_dex_queries(todo,found,state,now)
+    stage_timings={
+        "cex_initialization_seconds":round(cex_elapsed,3),
+        "identity_data_loading_seconds":round(identity_elapsed,3),
+        "dex_discovery_seconds":round(time.monotonic()-dex_started,3),
+    }
+    print("dex_discovery_complete:",json.dumps(dex_metrics,sort_keys=True),flush=True)
     for symbol in ordered:
         if found.get(symbol):state["nodex"].pop(symbol,None)
     if dex_metrics["dex_queries_deferred"]:
         print(f"run time budget reached; {dex_metrics['dex_queries_deferred']} queries deferred")
 
-    candidates=[]; diag={"symbols":len(symbols),"coincarp_symbols":len(coincarp_symbols),
+    diag={"symbols":len(symbols),"coincarp_symbols":len(coincarp_symbols),
         "coincarp_contracts":sum(len(addresses) for chains in COINCARP_ADDR.values() for addresses in chains.values()),
         **dex_metrics,"pools":0,"pool_filter_rejected":0,
         "ambiguous_rejected":0,"checked":0,"depth_rejected":0,"identity_rejected":0,
         "spread_rejected":0,"network_rejected":0,"candidates":0,"quote_cap":WALLET_MAX,"quote_confirmed":0}
     cool={str(k):num(v) for k,v in state["cool"].items()}
-    depth_cache={}
+    plan_started=time.monotonic()
+    pool_routes=[]; orderbook_requests={}
     for symbol in symbols:
         if now-cool.get(symbol,0)<COOLDOWN_MIN*60:continue
         dex_symbol,mult=split_multiplier(symbol)
@@ -1336,44 +1498,86 @@ def main() -> None:
                 quote=market_data.get(symbol)
                 if not quote or quote[2]<MIN_CEX_VOL:continue
                 _,_,_,exact,pair=quote
-                depth_key=(ex,pair)
-                if depth_key not in depth_cache:depth_cache[depth_key]=orderbook_prices(exchanges[ex],pair)
-                depth=depth_cache[depth_key]
-                if not depth:diag["depth_rejected"]+=1;continue
-                bid,ask=depth
-                reference=(bid+ask)/2 if bid > 0 and ask > 0 else bid or ask
-                spread=abs(price/reference-1)*100
-                if MAX_SPREAD>0 and spread>MAX_SPREAD:
-                    diag["spread_rejected"]+=1;continue
-                diag["checked"]+=1
-                for direction in ("dex2cex","cex2dex"):
-                    if direction=="dex2cex" and bid<=0:continue
-                    if direction=="cex2dex" and ask<=0:continue
-                    preliminary=estimate_net(direction,ex,bid,ask,price,pool["liq"],pool["risky"],gas_cost(chain))
-                    if preliminary<threshold or preliminary<=0:continue
-                    network=verify_network(ex,currencies.get(ex,{}),symbol,chain,direction,pool["addr"],ask)
-                    if network is None:diag["network_rejected"]+=1;continue
-                    candidates.append((preliminary,symbol,ex,chain,direction,bid,ask,exact,price,pool,pool["risky"],network,exchanges[ex],pair))
+                pool_routes.append((symbol,chain,pool,pool["risky"],price,threshold,ex,pair,exact))
+                orderbook_requests.setdefault(ex,set()).add(pair)
+    stage_timings["post_dex_pool_planning_seconds"]=round(time.monotonic()-plan_started,3)
+    print("post_dex_pool_plan:",json.dumps({
+        "pool_routes":len(pool_routes),
+        "unique_orderbooks":sum(len(pairs) for pairs in orderbook_requests.values()),
+        "orderbooks_by_exchange":{key:len(value) for key,value in sorted(orderbook_requests.items())},
+        "elapsed_seconds":stage_timings["post_dex_pool_planning_seconds"],
+    },sort_keys=True),flush=True)
+
+    orderbook_started=time.monotonic()
+    depth_cache,orderbook_metrics=fetch_orderbook_batch(orderbook_requests,exchanges)
+    stage_timings["orderbook_fetch_seconds"]=round(time.monotonic()-orderbook_started,3)
+    diag["orderbooks_requested"]=orderbook_metrics["requested"]
+    diag["orderbooks_succeeded"]=orderbook_metrics["succeeded"]
+    diag["orderbooks_failed"]=orderbook_metrics["failed"]
+    diag["orderbook_workers"]=orderbook_metrics["workers"]
+    diag["orderbook_by_exchange"]=orderbook_metrics["by_exchange"]
+    print("orderbook_stage_complete:",json.dumps({
+        **orderbook_metrics,"stage_elapsed_seconds":stage_timings["orderbook_fetch_seconds"],
+    },sort_keys=True),flush=True)
+
+    candidates=[]; candidate_started=time.monotonic()
+    for symbol,chain,pool,risky,price,threshold,ex,pair,exact in pool_routes:
+        depth=depth_cache.get((ex,pair))
+        if not depth:diag["depth_rejected"]+=1;continue
+        bid,ask=depth
+        reference=(bid+ask)/2 if bid > 0 and ask > 0 else bid or ask
+        spread=abs(price/reference-1)*100
+        if MAX_SPREAD>0 and spread>MAX_SPREAD:
+            diag["spread_rejected"]+=1;continue
+        diag["checked"]+=1
+        for direction in ("dex2cex","cex2dex"):
+            if direction=="dex2cex" and bid<=0:continue
+            if direction=="cex2dex" and ask<=0:continue
+            preliminary=estimate_net(direction,ex,bid,ask,price,pool["liq"],risky,gas_cost(chain))
+            if preliminary<threshold or preliminary<=0:continue
+            network=verify_network(ex,currencies.get(ex,{}),symbol,chain,direction,pool["addr"],ask)
+            if network is None:diag["network_rejected"]+=1;continue
+            candidates.append((preliminary,symbol,ex,chain,direction,bid,ask,exact,price,pool,risky,network,exchanges[ex],pair))
     diag["candidates"]=len(candidates)
+    stage_timings["candidate_evaluation_seconds"]=round(time.monotonic()-candidate_started,3)
+    print("candidate_screen_complete:",json.dumps({
+        "orderbooks_requested":diag["orderbooks_requested"],
+        "orderbooks_succeeded":diag["orderbooks_succeeded"],
+        "pool_routes":len(pool_routes),"checked":diag["checked"],
+        "depth_rejected":diag["depth_rejected"],"spread_rejected":diag["spread_rejected"],
+        "network_rejected":diag["network_rejected"],"candidates":diag["candidates"],
+        "elapsed_seconds":stage_timings["candidate_evaluation_seconds"],
+    },sort_keys=True),flush=True)
+    confirmation_started=time.monotonic()
     if WALLET_CONFIRM:
+        print("route_confirmation_start:",json.dumps({
+            "candidates":len(candidates),"quote_cap":WALLET_MAX,
+        },sort_keys=True),flush=True)
         confirmed=verify_wallet(candidates)
     else:
         confirmed=[] # never notify based only on a spread estimate.
+    stage_timings["route_confirmation_seconds"]=round(time.monotonic()-confirmation_started,3)
     diag["quote_confirmed"]=len(confirmed)
     by_coin={}
     for row in confirmed:
         if row[1] not in by_coin or row[0]>by_coin[row[1]][0]:by_coin[row[1]]=row
     final=sorted(by_coin.values(),key=lambda row:-row[0])[:MAX_ALERTS]
-    sent=0
+    sent=0; alert_started=time.monotonic()
     if final:
         alerts=[format_alert(row) for row in final]
         if send_alerts(alerts):
             for row in final:state["cool"][row[1]]=now
             sent=len(alerts)
     else:print("no verified high-net opportunities")
-    print("scan_diagnostics:",json.dumps(diag,ensure_ascii=False,sort_keys=True))
+    stage_timings["alert_delivery_seconds"]=round(time.monotonic()-alert_started,3)
+    diag["alerts_selected"]=len(final); diag["alerts_sent"]=sent
     state["cool"]={k:v for k,v in state["cool"].items() if now-num(v)<86400}
     state["nodex"]={k:v for k,v in state["nodex"].items() if now-num(v)<NEG_CACHE_H*3600}
-    save_state(state); print(f"done: {sent} verified route alerts")
+    state_started=time.monotonic(); save_state(state)
+    stage_timings["state_save_seconds"]=round(time.monotonic()-state_started,3)
+    stage_timings["total_elapsed_seconds"]=round(time.monotonic()-run_started,3)
+    diag["stage_timings_seconds"]=stage_timings
+    print("scan_diagnostics:",json.dumps(diag,ensure_ascii=False,sort_keys=True))
+    print(f"done: {sent} verified route alerts")
 
 if __name__=="__main__":main()
