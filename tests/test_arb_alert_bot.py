@@ -62,6 +62,47 @@ class DexSearchTests(unittest.TestCase):
         with mock.patch.object(bot.requests, "get", side_effect=AssertionError("HTTP must not be called")):
             self.assertEqual(bot.dex_pools("O"), {})
 
+    def test_dexscreener_profiles_and_boosts_resolve_to_watch_symbols(self):
+        token = "0x" + "a" * 40
+        pair = {"baseToken": {"address": token, "symbol": "NEWX"}}
+        def request(url, **kwargs):
+            response = mock.Mock()
+            if "/tokens/v1/" in url:
+                response.json.return_value = [pair]
+            else:
+                response.json.return_value = [
+                    {"chainId": "base", "tokenAddress": token},
+                    {"chainId": "unsupported-chain", "tokenAddress": token},
+                ]
+            response.raise_for_status.return_value = None
+            return response
+        state = {}
+        with mock.patch.object(bot, "CHAINS", ["base"]), \
+             mock.patch.object(bot, "LIMITER_DEX_DISCOVERY") as limiter, \
+             mock.patch.object(bot.LIMITER_DEX, "wait"), \
+             mock.patch.object(bot.requests, "get", side_effect=request):
+            symbols = bot.load_dexscreener_discovery(state)
+        self.assertEqual(symbols, {"NEWX"})
+        self.assertEqual(state["dexscreener_discovery"]["resolved_tokens"], 1)
+        self.assertEqual(limiter.wait.call_count, len(bot.DEXS_DISCOVERY_FEEDS))
+
+    def test_geckoterminal_trending_and_new_pools_add_only_supported_token_symbols(self):
+        good = {"type": "token", "id": "base_0x" + "b" * 40, "attributes": {"symbol": "GECKO"}}
+        bad = {"type": "token", "id": "unknown_0x" + "c" * 40, "attributes": {"symbol": "NOPE"}}
+        def request(url, **kwargs):
+            response = mock.Mock()
+            response.json.return_value = {"included": [good, bad]}
+            response.raise_for_status.return_value = None
+            return response
+        state = {}
+        with mock.patch.object(bot, "CHAINS", ["base"]), \
+             mock.patch.object(bot, "LIMITER_GECKOTERMINAL") as limiter, \
+             mock.patch.object(bot.requests, "get", side_effect=request):
+            symbols = bot.load_geckoterminal_discovery(state)
+        self.assertEqual(symbols, {"GECKO"})
+        self.assertEqual(limiter.wait.call_count, 2)
+        self.assertEqual(state["geckoterminal_discovery"]["next_page"], 2)
+
 
 class DexQueryDiagnosticsTests(unittest.TestCase):
     def test_completed_failed_and_successful_queries_are_counted(self):
@@ -153,6 +194,29 @@ class CoinCarpTests(unittest.TestCase):
             )
         self.assertEqual(dex_symbols, ["BTC"])
         self.assertEqual(watch_symbols, [])
+
+    def test_detail_page_budget_rotates_without_skipping_coin_assets(self):
+        now = time.time()
+        state = {"coincarp_cache": {
+            "assets": [
+                {"slug": "aaa", "symbol": "AAA", "url": "https://www.coincarp.com/currencies/aaa/"},
+                {"slug": "bbb", "symbol": "BBB", "url": "https://www.coincarp.com/currencies/bbb/"},
+            ],
+            "details": {}, "fetched_at": now,
+        }}
+        def detail(url):
+            symbol = "AAA" if url.endswith("/aaa/") else "BBB"
+            return f'<h2><small class="nameSymbol">{symbol}</small></h2>'
+        with mock.patch.multiple(bot, COINCARP_ENABLED=True, CG_READY=True,
+                                 CG_SYMBOLS={"AAA", "BBB"}, COINCARP_MAX_DETAIL_FETCHES=1), \
+             mock.patch.object(bot, "fetch_coincarp_html", side_effect=detail) as fetch:
+            bot.load_coincarp(state, {"AAA", "BBB"})
+            self.assertEqual(fetch.call_count, 1)
+            first_cursor = state["coincarp_cache"]["detail_cursor"]
+            bot.load_coincarp(state, {"AAA", "BBB"})
+        self.assertEqual(fetch.call_count, 2)
+        self.assertNotEqual(first_cursor, state["coincarp_cache"]["detail_cursor"])
+        self.assertEqual(set(state["coincarp_cache"]["details"]), {"aaa", "bbb"})
 
     def test_source_resolves_gainer_names_from_asset_pages_and_keeps_low_volume_assets(self):
         gainers = '<table id="biggestGainers"><tr><td><a href="/currencies/alpha/" title="Alpha Project">Alpha Project</a></td></tr></table>'
