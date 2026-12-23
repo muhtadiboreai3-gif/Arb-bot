@@ -93,4 +93,4 @@ jobs:
           DIAG_EVERY_MIN: ${{ vars.DIAG_EVERY_MIN }}
           SKIP_AMBIGUOUS: ${{ vars.SKIP_AMBIGUOUS }}
           AMBIG_MIN_LIQ_USD: ${{ vars.AMBIG_MIN_LIQ_USD }}
-        run: python arb_alert_bot.py
+        run: python arb_run.py

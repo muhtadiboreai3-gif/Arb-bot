@@ -1,211 +1,162 @@
 #!/usr/bin/env python3
-"""Runner for arb_alert_bot.py: same bot, with four upgrades (no edits to the big file).
+"""Safe read-only overlay for arb_alert_bot.py.
 
-1. Rich Telegram alert: ticker, buy/sell venues, verified net %, contract, liquidity, link, funding status.
-2. Exchange funding check: rejects a network the exchange does not support (deposit/withdraw flags,
-   or the exchange lists other networks but not this one) and uses the real withdrawal fee when known.
-3. DexScreener lookup by VERIFIED contract address when a symbol search returns only look-alikes.
-4. Default exchanges = BingX + LBank unless the EXCHANGES variable is set.
+Adds contract-address fallback discovery and richer Telegram alerts. It deliberately
+leaves CEX deposit/withdraw availability checks disabled and uses the existing
+LBank V3 adapter without calling the retired LBank V2 network endpoint.
 """
-import os
+from __future__ import annotations
+
 import time
 
 import requests
 
-# Must run before the bot module is imported (it reads settings at import time).
-if not os.environ.get("EXCHANGES", "").strip():
-    os.environ["EXCHANGES"] = "bingx,lbank"
+import arb_alert_bot as m
 
-import arb_alert_bot as m  # noqa: E402
-
-# ---------------------------------------------------------------- 1) alert text
-EXCHANGE_NAMES = {"bingx": "BingX", "binance": "Binance", "bybit": "Bybit", "okx": "OKX", "kucoin": "KuCoin",
-                  "gate": "Gate.io", "lbank": "LBank", "kraken": "Kraken", "coinbase": "Coinbase"}
+EXCHANGE_NAMES = {
+    "bingx": "BingX", "binance": "Binance", "bybit": "Bybit", "okx": "OKX",
+    "kucoin": "KuCoin", "gate": "Gate.io", "lbank": "LBank", "kraken": "Kraken",
+    "coinbase": "Coinbase",
+}
 
 
-def format_alert(row):
-    actual, symbol, ex, chain, direction, bid, ask, exact, price, pool, risky, network = row[:12]
-    cex = EXCHANGE_NAMES.get(str(ex).lower(), str(ex))
+def format_alert(row: tuple) -> str:
+    actual, symbol, exchange_id, chain, direction, bid, ask, _exact, price, pool, risky, network = row[:12]
+    cex = EXCHANGE_NAMES.get(str(exchange_id).lower(), str(exchange_id))
     cfg = m.CHAIN_CONFIG.get(chain, {})
     chain_name = cfg.get("name", chain)
-    dex = f"{'Jupiter' if cfg.get('solana') else 'KyberSwap'} ({chain_name})"
+    dex_name = "Jupiter" if cfg.get("solana") else "KyberSwap"
+    dex = f"{dex_name} ({chain_name})"
     buy, sell = (dex, cex) if direction == "dex2cex" else (cex, dex)
+    transfer = "الإيداع" if direction == "dex2cex" else "السحب"
+
     lines = [
         f"🔔 {symbol} | شراء من: {buy} | بيع إلى: {sell}",
-        f"صافي مؤكد بعرض سعر حقيقي: {actual:+.2f}% (نحو {actual * m.TRADE_SIZE / 100:.2f}$ على {m.TRADE_SIZE:g}$)",
-        f"{cex}: bid {bid:.8g} / ask {ask:.8g} | DEX: {price:.8g}",
-        f"سيولة ${pool['liq']:,.0f} | حجم 24س ${pool['vol']:,.0f} | عمر البركة {pool['age_h']:.0f} ساعة",
-        f"الشبكة: {chain_name} | العقد: {pool['addr']}",
-        "✅ العقد موثّق في CoinGecko",
+        f"صافي مؤكد بعد عرض DEX الفعلي وعمق دفتر أوامر CEX: {actual:+.2f}%",
+        f"{cex} (متوسط تعبئة لحجم الصفقة): bid {bid:.8g} / ask {ask:.8g}",
+        f"سعر DEX الأولي {price:.8g} | السيولة ${m.num(pool.get('liq')):,.0f} | حجم 24س ${m.num(pool.get('vol')):,.0f} | عمر المجمع {m.num(pool.get('age_h')):.0f} ساعة",
+        f"الشبكة: {chain_name} | العقد: {pool.get('addr', '')}",
+        "✅ عنوان العقد مطابق لهوية CoinGecko؛ لا يُرسل التنبيه إلا بعد تأكيد قابلية التنفيذ وصافي الربح.",
     ]
-    funding = network.get("funding")
-    need = "الإيداع" if direction == "dex2cex" else "السحب"
-    if funding is True:
-        lines.append(f"✅ {cex} يدعم {need} على شبكة {chain_name}")
+
+    if m.REQUIRE_CONFIRMED_NETWORK:
+        status = "تم التحقق من توافق الشبكة واتجاه التحويل" if (network or {}).get("match") else "توافق الشبكة واتجاه التحويل غير مؤكد"
     else:
-        lines.append(f"⚠️ حالة {need} على شبكة {chain_name} غير مؤكدة في {cex}؛ تحقق قبل أي تنفيذ")
-    if direction == "cex2dex" and network.get("fee_usd"):
-        lines.append(f"رسوم السحب المحسوبة: نحو {network['fee_usd']:.2f}$")
+        status = f"حالة {transfer} على CEX غير مفحوصة وفق الإعداد الحالي"
+    lines.append(f"⚠️ {status}; تحقق من المنصة قبل أي تحويل.")
+
+    fee_usd = m.num((network or {}).get("fee_usd"))
+    if direction == "cex2dex" and fee_usd > 0:
+        lines.append(f"تقدير تكلفة السحب المحتسب في صافي الربح: نحو ${fee_usd:.2f}؛ لا يؤكد توفر الشبكة.")
     if risky:
-        lines.append("⚠️ بركة منخفضة السيولة/عمرها قصير")
+        lines.append(
+            f"شروط الميم: عمر ≥{m.MEME_MIN_AGE_H:g} ساعة، صافي ≥{m.MEME_MIN_NET:g}%، "
+            f"وانزلاق إضافي {m.MEME_SLIPPAGE:g}%."
+        )
     if pool.get("url"):
-        lines.append(pool["url"])
+        lines.append(str(pool["url"]))
     return "\n".join(lines) + "\n"
 
 
 m.format_alert = format_alert
 
-# ---------------------------------------------------------------- 2) exchange funding check
-_orig_verify = m.verify_network
-_bingx_loaded = {"done": False}
+# Fallback by CoinGecko-listed contract addresses, used only when the symbol search
+# did not already return a verified contract for that chain.
+SYM_ADDR: dict[str, dict[str, list[str]]] = {}
+_orig_load_coingecko = m.load_coingecko
+_orig_dex_pools = m.dex_pools
 
 
-def _fee_usd(record, symbol, base, ask):
-    fee = m.num(record.get("fee"))
-    asset = str(record.get("fee_asset") or base).upper()
-    if fee <= 0:
-        return 0.0
-    if asset in {symbol.upper(), base.upper()}:
-        return fee * ask
-    if asset in m.QUOTES:
-        return fee
-    return 0.0
-
-
-_LB_CACHE = {}
-
-
-def lbank_records(base):
-    """LBank's V3 adapter publishes no network data, so read its public withdrawal config (best effort)."""
-    key = base.upper()
-    if key not in _LB_CACHE:
-        rows = []
-        try:
-            r = requests.get("https://api.lbkex.com/v2/withdrawConfigs.do", params={"assetCode": key.lower()},
-                             headers={"User-Agent": "arb-alert/5.0"}, timeout=20)
-            r.raise_for_status()
-            for item in (r.json().get("data") or []):
-                chain = m.net_to_chain(item.get("chain"))
-                if chain:
-                    rows.append({"chain": chain, "dep": None, "wd": m.flag(item.get("canWithDraw")),
-                                 "fee": m.num(item.get("fee")), "fee_asset": key, "contract": ""})
-        except Exception as exc:
-            print(f"lbank network lookup skipped {key} ({type(exc).__name__})")
-        _LB_CACHE[key] = rows
-    return _LB_CACHE[key]
-
-
-def verify_network(exchange_id, currencies, symbol, chain, direction, dex_address, ask):
-    result = _orig_verify(exchange_id, currencies, symbol, chain, direction, dex_address, ask)
-    if result is None:
-        return None
-    result["funding"] = None
-    if m.CHAIN_CONFIG.get(chain, {}).get("solana"):
-        return result
-    base, _ = m.split_multiplier(symbol)
-    currency = next((v for k, v in (currencies or {}).items() if str(k).upper() in {symbol.upper(), base.upper()}), None)
-    records = m.cex_network_records(currency, base) if isinstance(currency, dict) else []
-    if exchange_id == "bingx" and not records:
-        if not m.BINGX_NETWORKS and not _bingx_loaded["done"]:
-            _bingx_loaded["done"] = True
-            m.BINGX_NETWORKS = m.bingx_networks()  # needs the read-only BingX key; prints a note if missing
-        records = list((m.BINGX_NETWORKS.get(symbol) or m.BINGX_NETWORKS.get(base) or {}).values())
-    withdraw_list_only = False
-    if exchange_id == "lbank" and not records:
-        records = lbank_records(base)
-        withdraw_list_only = True  # this list covers withdrawals only; deposits stay unknown
-    if not records:
-        return result  # the exchange does not publish networks for this coin: unknown
-    mine = [r for r in records if r.get("chain") == chain]
-    if not mine:
-        if withdraw_list_only and direction == "dex2cex":
-            return result
-        return None  # the exchange lists other networks but not this one
-    need = "dep" if direction == "dex2cex" else "wd"
-    states = [r.get(need) for r in mine]
-    if all(s is False for s in states):
-        return None  # deposit/withdraw is explicitly closed
-    result["funding"] = True if any(s is True for s in states) else None
-    if direction == "cex2dex":
-        fees = [f for f in (_fee_usd(r, symbol, base, ask) for r in mine if r.get(need) is not False) if f > 0]
-        if fees:
-            result["fee_usd"] = min(fees)
-    return result
-
-
-m.verify_network = verify_network
-
-# ---------------------------------------------------------------- 3) DexScreener by verified address
-SYM_ADDR = {}
-_orig_cg = m.load_coingecko
-
-
-def load_coingecko():
-    _orig_cg()
+def load_coingecko() -> None:
+    _orig_load_coingecko()
     SYM_ADDR.clear()
-    for (chain, addr), rows in m.CG_INDEX.items():
-        symbols = {r[1] for r in rows if r[1]}
+    for (chain, address), rows in m.CG_INDEX.items():
+        symbols = {row[1].upper() for row in rows if row[1]}
         if len(symbols) == 1:
-            SYM_ADDR.setdefault(next(iter(symbols)), {}).setdefault(chain, []).append(addr)
+            symbol = next(iter(symbols))
+            values = SYM_ADDR.setdefault(symbol, {}).setdefault(chain, [])
+            if address not in values:
+                values.append(address)
 
 
 m.load_coingecko = load_coingecko
 
 
-def pool_by_address(symbol, chain, addrs):
+def pool_by_address(symbol: str, chain: str, addresses: list[str]) -> dict | None:
     dex_chain = str(m.CHAIN_CONFIG[chain].get("dex_chain_id", chain))
-    pairs = None
-    for attempt in range(3):
-        m.LIMITER_DEX.wait()
-        r = requests.get(f"https://api.dexscreener.com/tokens/v1/{dex_chain}/{','.join(addrs[:30])}",
-                         headers={"User-Agent": "arb-alert/5.0"}, timeout=25)
-        if r.status_code == 429 or r.status_code >= 500:
-            time.sleep(4 * (attempt + 1))
-            continue
-        r.raise_for_status()
-        pairs = r.json()
-        break
-    if not isinstance(pairs, list):
+    allowed = {m.token_address(chain, address) for address in addresses if address}
+    allowed.discard("")
+    if not allowed:
         return None
-    allowed, best = set(addrs), None
-    for p in pairs:
-        token = p.get("baseToken") or {}
+
+    pairs: list = []
+    address_list = list(allowed)
+    for offset in range(0, len(address_list), 30):
+        batch = address_list[offset:offset + 30]
+        batch_pairs = None
+        for attempt in range(3):
+            m.LIMITER_DEX.wait()
+            response = requests.get(
+                f"https://api.dexscreener.com/tokens/v1/{dex_chain}/{','.join(batch)}",
+                headers={"User-Agent": "arb-alert/5.0"}, timeout=25,
+            )
+            if response.status_code == 429 or response.status_code >= 500:
+                if attempt < 2:
+                    time.sleep(4 * (attempt + 1))
+                    continue
+            response.raise_for_status()
+            candidate = response.json()
+            batch_pairs = candidate if isinstance(candidate, list) else []
+            break
+        if batch_pairs is None:
+            return None
+        pairs.extend(batch_pairs)
+
+    best = None
+    for pair in pairs:
+        if not isinstance(pair, dict):
+            continue
+        token = pair.get("baseToken") or {}
         if str(token.get("symbol") or "").upper() != symbol.upper():
             continue
-        addr = m.token_address(chain, token.get("address"))
-        price = m.num(p.get("priceUsd"))
-        if addr not in allowed or price <= 0:
+        address = m.token_address(chain, token.get("address"))
+        price = m.num(pair.get("priceUsd"))
+        if address not in allowed or price <= 0:
             continue
-        liq = m.num((p.get("liquidity") or {}).get("usd"))
-        tx = (p.get("txns") or {}).get("h24") or {}
-        created = m.num(p.get("pairCreatedAt"))
-        rec = {"price": price, "liq": liq, "vol": m.num((p.get("volume") or {}).get("h24")),
-               "txn": m.num(tx.get("buys")) + m.num(tx.get("sells")),
-               "age_h": max(0, (time.time() * 1000 - created) / 3.6e6) if created else 0,
-               "dex": str(p.get("dexId") or ""), "url": str(p.get("url") or ""), "addr": addr, "ambiguous": False}
-        if best is None or liq > best["liq"]:
-            best = rec
+        liquidity = m.num((pair.get("liquidity") or {}).get("usd"))
+        transactions = (pair.get("txns") or {}).get("h24") or {}
+        created = m.num(pair.get("pairCreatedAt"))
+        record = {
+            "price": price,
+            "liq": liquidity,
+            "vol": m.num((pair.get("volume") or {}).get("h24")),
+            "txn": m.num(transactions.get("buys")) + m.num(transactions.get("sells")),
+            "age_h": max(0, (time.time() * 1000 - created) / 3.6e6) if created else 0,
+            "dex": str(pair.get("dexId") or ""),
+            "url": str(pair.get("url") or ""),
+            "addr": address,
+            "ambiguous": False,
+        }
+        if best is None or liquidity > best["liq"]:
+            best = record
     return best
 
 
-_orig_pools = m.dex_pools
-
-
-def dex_pools(symbol):
-    result = _orig_pools(symbol)
-    for chain, addrs in SYM_ADDR.get(symbol.upper(), {}).items():
+def dex_pools(symbol: str) -> dict[str, dict]:
+    result = _orig_dex_pools(symbol)
+    for chain, addresses in SYM_ADDR.get(symbol.upper(), {}).items():
         if chain not in m.CHAINS:
             continue
         current = result.get(chain)
         if current and m.contract_is_verified(chain, current["addr"], symbol):
-            continue  # the symbol search already found the verified token
+            continue
         try:
-            rec = pool_by_address(symbol, chain, addrs)
+            record = pool_by_address(symbol, chain, addresses)
         except Exception as exc:
             print(f"address lookup skipped {symbol}/{chain} ({type(exc).__name__})")
             continue
-        if rec:
-            result[chain] = rec
+        if record:
+            result[chain] = record
     return result
 
 

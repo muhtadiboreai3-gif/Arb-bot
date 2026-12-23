@@ -1,4 +1,5 @@
 import base64
+import importlib
 import sys
 import threading
 import time
@@ -432,6 +433,73 @@ class TelegramTests(unittest.TestCase):
             bot, "TG_CHAT", "test-chat"
         ), mock.patch.object(bot.requests, "post", return_value=response):
             self.assertFalse(bot.send_alerts(["ABC | شراء من: BingX | بيع إلى: KyberSwap (BSC)"]))
+
+
+class ZRunnerMergeTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.original_functions = {
+            name: getattr(bot, name) for name in ("format_alert", "load_coingecko", "dex_pools")
+        }
+        cls.original_verify_network_ref = {"function": bot.verify_network}
+        cls.original_exchanges = bot.EXCHANGES
+        cls.runner = importlib.import_module("arb_run")
+
+    @classmethod
+    def tearDownClass(cls):
+        for name, function in cls.original_functions.items():
+            setattr(bot, name, function)
+
+    def test_runner_keeps_network_checks_disabled_and_avoids_lbank_v2(self):
+        source = Path(self.runner.__file__).read_text(encoding="utf-8")
+        self.assertIs(bot.verify_network, self.original_verify_network_ref["function"])
+        self.assertIs(bot.EXCHANGES, self.original_exchanges)
+        self.assertNotIn("withdrawConfigs.do", source)
+        self.assertNotIn("/v2/", source)
+
+    def test_rich_alert_names_both_venues_and_marks_transfer_status_unchecked(self):
+        address = "0x" + "a" * 40
+        row = (
+            8.25, "MOON", "bingx", "bsc", "cex2dex", 1.01, 1.02, True, 0.99,
+            {"liq": 0, "vol": 0, "age_h": 72, "addr": address, "url": "https://dex.example/pool"},
+            True, {"fee_usd": 1.0, "network_confirmed": False}, mock.Mock(), "MOON/USDT",
+        )
+        with mock.patch.object(bot, "REQUIRE_CONFIRMED_NETWORK", False):
+            text = self.runner.format_alert(row)
+        self.assertIn("شراء من: BingX | بيع إلى: KyberSwap (BSC)", text)
+        self.assertIn("+8.25%", text)
+        self.assertIn(address, text)
+        self.assertIn("حالة السحب على CEX غير مفحوصة", text)
+        self.assertIn("عمر ≥72 ساعة", text)
+        self.assertNotIn("يدعم السحب", text)
+
+    def test_address_fallback_replaces_unverified_symbol_lookalike(self):
+        correct = "0x" + "a" * 40
+        lookalike = "0x" + "b" * 40
+        verified_pool = {"addr": correct, "liq": 0, "vol": 0, "txn": 0, "age_h": 72}
+        with mock.patch.object(self.runner, "_orig_dex_pools", return_value={"bsc": {"addr": lookalike}}), \
+             mock.patch.object(self.runner, "SYM_ADDR", {"MOON": {"bsc": [correct]}}), \
+             mock.patch.object(bot, "CHAINS", ["bsc"]), \
+             mock.patch.object(bot, "contract_is_verified", side_effect=lambda chain, address, symbol: address == correct), \
+             mock.patch.object(self.runner, "pool_by_address", return_value=verified_pool) as lookup:
+            pools = self.runner.dex_pools("MOON")
+        self.assertEqual(pools["bsc"]["addr"], correct)
+        lookup.assert_called_once_with("MOON", "bsc", [correct])
+
+    def test_address_lookup_discards_unlisted_contracts(self):
+        correct = "0x" + "c" * 40
+        lookalike = "0x" + "d" * 40
+        response = mock.Mock(status_code=200)
+        response.json.return_value = [
+            {"baseToken": {"symbol": "MOON", "address": lookalike}, "priceUsd": "1", "liquidity": {"usd": 1000}},
+            {"baseToken": {"symbol": "MOON", "address": correct}, "priceUsd": "2", "liquidity": {"usd": 0}},
+        ]
+        with mock.patch.object(bot.LIMITER_DEX, "wait"), mock.patch.object(
+            self.runner.requests, "get", return_value=response
+        ):
+            pool = self.runner.pool_by_address("MOON", "bsc", [correct])
+        self.assertEqual(pool["addr"], correct)
+        self.assertEqual(pool["liq"], 0)
 
 
 if __name__ == "__main__":
