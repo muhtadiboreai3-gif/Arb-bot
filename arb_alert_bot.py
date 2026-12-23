@@ -123,6 +123,9 @@ DEXS_DISCOVERY_CACHE_TTL = max(300, envf("DEXS_DISCOVERY_CACHE_TTL_SECONDS", 900
 GECKOTERMINAL_BASE = "https://api.geckoterminal.com/api/v2"
 GECKOTERMINAL_CACHE_TTL = max(300, envf("GECKOTERMINAL_CACHE_TTL_SECONDS", 900))
 GECKOTERMINAL_NETWORKS = {"eth":"ethereum","bsc":"bsc","base":"base","polygon_pos":"polygon","arbitrum":"arbitrum","optimism":"optimism","avax":"avalanche","linea":"linea","solana":"solana"}
+BIRDEYE_BASE = "https://public-api.birdeye.so"
+BIRDEYE_CACHE_TTL = max(300, envf("BIRDEYE_CACHE_TTL_SECONDS", 1200))
+BIRDEYE_CHAIN_IDS = {"solana":"solana","base":"base","bsc":"bsc","ethereum":"ethereum","polygon":"polygon","arbitrum":"arbitrum","optimism":"optimism","avalanche":"avalanche"}
 COINCARP_ENABLED = env("COINCARP_DISCOVERY", "1") == "1"
 COINCARP_LIST_PAGES = (
     "https://www.coincarp.com/gainers-losers/",
@@ -135,6 +138,7 @@ CG_BASE = env("COINGECKO_API_BASE", "https://api.coingecko.com/api/v3").rstrip("
 KYBER_BASE = env("KYBER_API_BASE", "https://aggregator-api.kyberswap.com").rstrip("/")
 JUPITER_BASE = env("JUPITER_API_BASE", "https://api.jup.ag/swap/v2").rstrip("/")
 JUPITER_KEY = env("JUPITER_API_KEY", "")
+BIRDEYE_KEY = env("BIRDEYE_API_KEY", "").strip()
 STATE_FILE = Path(env("STATE_FILE", "state.json"))
 TG_TOKEN, TG_CHAT = os.getenv("TELEGRAM_TOKEN", "").strip(), os.getenv("TELEGRAM_CHAT_ID", "").strip()
 BINGX_KEY, BINGX_SECRET = os.getenv("BINGX_API_KEY", "").strip(), os.getenv("BINGX_API_SECRET", "").strip()
@@ -156,6 +160,7 @@ class Limiter:
 LIMITER_DEX, LIMITER_CG, LIMITER_KYBER, LIMITER_JUPITER = Limiter(4.5), Limiter(.4), Limiter(2.5), Limiter(.45)
 LIMITER_DEX_DISCOVERY = Limiter(.8)
 LIMITER_GECKOTERMINAL = Limiter(.12)
+LIMITER_BIRDEYE = Limiter(1.05)
 LIMITER_COINCARP = Limiter(1.0)
 
 CEX_DIAGNOSTICS: dict[str, dict] = {}
@@ -1445,6 +1450,54 @@ def load_geckoterminal_discovery(state: dict) -> set[str]:
     return symbols
 
 
+# -------------------- Optional Birdeye trending-token discovery --------------------
+def load_birdeye_discovery(state: dict) -> set[str]:
+    """Use a configured Birdeye key for one rotating chain feed per scan."""
+    if not BIRDEYE_KEY:
+        return set()
+    cache = state.get("birdeye_discovery")
+    if not isinstance(cache, dict):
+        cache = {}
+    now = time.time()
+    if now - num(cache.get("fetched_at")) < BIRDEYE_CACHE_TTL:
+        return {_coincarp_symbol(value) for value in cache.get("symbols", []) if _coincarp_symbol(value)}
+    supported = [chain for chain in CHAINS if chain in BIRDEYE_CHAIN_IDS]
+    if not supported:
+        return set()
+    previous = str(cache.get("last_chain") or "")
+    chain = supported[(supported.index(previous) + 1) % len(supported)] if previous in supported else supported[0]
+    symbols: set[str] = set()
+    token_count = 0
+    try:
+        LIMITER_BIRDEYE.wait()
+        response = requests.get(
+            f"{BIRDEYE_BASE}/defi/token_trending",
+            params={"sort_by":"rank","sort_type":"asc","offset":0,"limit":20},
+            headers={"X-API-KEY": BIRDEYE_KEY, "x-chain": BIRDEYE_CHAIN_IDS[chain], "Accept":"application/json", "User-Agent":"arb-alert/5.0"},
+            timeout=20,
+        )
+        response.raise_for_status()
+        body = response.json()
+        data = body.get("data", {}) if isinstance(body, dict) else {}
+        tokens = data.get("tokens", []) if isinstance(data, dict) else []
+        for item in tokens if isinstance(tokens, list) else []:
+            if not isinstance(item, dict):
+                continue
+            address = token_address(chain, item.get("address"))
+            symbol = _coincarp_symbol(item.get("symbol"))
+            if address and symbol and symbol not in BLOCKLIST:
+                symbols.add(symbol)
+                token_count += 1
+        state["birdeye_discovery"] = {"fetched_at":now,"last_chain":chain,"symbols":sorted(symbols),"token_count":token_count}
+    except Exception as exc:
+        print(f"Birdeye discovery unavailable on {chain} ({type(exc).__name__})", file=sys.stderr)
+        if cache.get("symbols"):
+            symbols = {_coincarp_symbol(value) for value in cache.get("symbols", []) if _coincarp_symbol(value)}
+        else:
+            state["birdeye_discovery"] = {"fetched_at":now,"last_chain":chain,"symbols":[],"token_count":0}
+    print("Birdeye discovery:", json.dumps({"chain":chain,"tokens":token_count,"symbols":len(symbols),"configured":True}, sort_keys=True), flush=True)
+    return symbols
+
 # -------------------- DexScreener pool discovery --------------------
 def dex_pools(symbol: str) -> dict[str,dict]:
     symbol = symbol.strip().upper()
@@ -1897,6 +1950,7 @@ def main() -> None:
     coincarp_symbols, COINCARP_ADDR = load_coincarp(state, cex_symbols)
     dexscreener_symbols = load_dexscreener_discovery(state)
     geckoterminal_symbols = load_geckoterminal_discovery(state)
+    birdeye_symbols = load_birdeye_discovery(state)
     identity_elapsed=time.monotonic()-identity_started
     # CoinCarp and DexScreener feeds discover assets before CEX listing too.
     # Neither feed creates an executable route without an active CEX market
@@ -1904,7 +1958,7 @@ def main() -> None:
     # before they have a CEX market. These symbols never become executable
     # routes by themselves; the route loop below still iterates active CEX
     # markets and requires exact CoinGecko contract identity.
-    all_discovery_symbols = coincarp_symbols | dexscreener_symbols | geckoterminal_symbols
+    all_discovery_symbols = coincarp_symbols | dexscreener_symbols | geckoterminal_symbols | birdeye_symbols
     dex_symbols, coincarp_watch_symbols = coincarp_dex_universe(
         cex_symbols, all_discovery_symbols, bingx_listing_symbols
     )
@@ -1916,6 +1970,7 @@ def main() -> None:
         f"CoinCarp symbols={len(coincarp_symbols)}; "
         f"DexScreener discovery symbols={len(dexscreener_symbols)}; "
         f"GeckoTerminal discovery symbols={len(geckoterminal_symbols)}; "
+        f"Birdeye discovery symbols={len(birdeye_symbols)}; "
         f"combined watch-only symbols={len(coincarp_watch_symbols)}; "
         f"DEX identity-eligible symbols={len(dex_symbols)}/{total_dex_symbols}; "
         f"CoinGecko ready={CG_READY}",
@@ -1942,6 +1997,7 @@ def main() -> None:
         "coincarp_watch_symbols":len(coincarp_watch_symbols),
         "dexscreener_discovery_symbols":len(dexscreener_symbols),
         "geckoterminal_discovery_symbols":len(geckoterminal_symbols),
+        "birdeye_discovery_symbols":len(birdeye_symbols),
         "coincarp_watch_pools_seen":sum(1 for symbol in coincarp_watch_symbols if found.get(symbol)),
         "coincarp_contracts":sum(len(addresses) for chains in COINCARP_ADDR.values() for addresses in chains.values()),
         **dex_metrics,"pools":0,"pool_filter_rejected":0,
