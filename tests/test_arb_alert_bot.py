@@ -808,8 +808,10 @@ class CexCexArbitrageTests(unittest.TestCase):
             "symbol": "COIN", "quote": "USDT", "buy_exchange": "alpha",
             "sell_exchange": "beta", "buy_pair": "COIN/USDT", "sell_pair": "COIN/USDT",
         }, 1.25)
-        self.assertIn("NOT confirmed", message)
-        self.assertIn("no trade was placed", message)
+        self.assertIn("لم يتم التأكد", message)
+        self.assertIn("لم ينفذ أي عملية شراء أو بيع", message)
+        self.assertIn("صافي الربح التقديري", message)
+        self.assertIn("دفتر الطلبات", message)
 
 
     def test_candidates_respect_stablecoin_blocklist(self):
