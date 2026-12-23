@@ -707,14 +707,24 @@ def cex_cex_confirmed_net(candidate: dict, buy_depth: tuple | None,
 
 
 def format_cex_cex_alert(candidate: dict, net_pct: float) -> str:
+    exchange_names = {
+        "bingx": "BingX", "binance": "Binance", "bybit": "Bybit",
+        "okx": "OKX", "kucoin": "KuCoin", "gate": "Gate.io",
+        "gateio": "Gate.io", "lbank": "LBank", "kraken": "Kraken",
+        "coinbase": "Coinbase",
+    }
+    buy_exchange = exchange_names.get(str(candidate["buy_exchange"]).lower(), candidate["buy_exchange"])
+    sell_exchange = exchange_names.get(str(candidate["sell_exchange"]).lower(), candidate["sell_exchange"])
     return (
-        f"🔎 CEX–CEX arbitrage watch | {candidate['symbol']}\n"
-        f"Buy: {candidate['buy_exchange']} ({candidate['buy_pair']})\n"
-        f"Sell: {candidate['sell_exchange']} ({candidate['sell_pair']})\n"
-        f"Size checked: {TRADE_SIZE:.2f} {candidate['quote']} | Estimated net after configured fees/costs: {net_pct:.2f}%\n"
-        "Order-book VWAP checked for the full quote size. "
-        "Transfers, balances, and deposit/withdraw status are NOT confirmed. "
-        "Read-only alert; no trade was placed."
+        f"🔍 فرصة مراجحة بين منصات التداول | {candidate['symbol']}\n"
+        f"🟢 الشراء من: {buy_exchange} ({candidate['buy_pair']})\n"
+        f"🔴 البيع على: {sell_exchange} ({candidate['sell_pair']})\n"
+        f"💵 حجم الصفقة الذي تم فحصه: {TRADE_SIZE:.2f} {candidate['quote']}\n"
+        f"📈 صافي الربح التقديري بعد الرسوم والتكاليف المحسوبة: {net_pct:.2f}%\n"
+        "✅ تم فحص دفتر الطلبات للكمية كاملةً، وليس السعر الظاهر فقط.\n"
+        "⚠️ لم يتم التأكد من توفر الرصيد أو الإيداع والسحب على المنصتين. "
+        "قد يختلف الربح الفعلي عند التنفيذ بسبب تغير الأسعار والرسوم.\n"
+        "🛡️ هذا تنبيه للمراقبة فقط؛ البوت لم ينفذ أي عملية شراء أو بيع."
     )
 
 
