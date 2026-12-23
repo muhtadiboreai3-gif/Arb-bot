@@ -961,6 +961,51 @@ def contract_is_verified(chain: str, address: str, symbol: str) -> bool:
     return symbol.upper() in symbols and len(symbols) == 1
 
 
+# -------------------- Exchange market listing/delisting change monitor --------------------
+def track_cex_market_changes(state: dict, exchanges: dict) -> tuple[list[str], list[str]]:
+    """Detect spot-market additions/removals only for exchanges with a successful market load."""
+    cache = state.get("cex_market_watch")
+    if not isinstance(cache, dict):
+        cache = {}
+    new_symbols: set[str] = set()
+    alerts: list[str] = []
+    display = {"bingx":"BingX","binance":"Binance","bybit":"Bybit","okx":"OKX",
+               "kucoin":"KuCoin","gate":"Gate.io","gateio":"Gate.io","lbank":"LBank",
+               "kraken":"Kraken","coinbase":"Coinbase"}
+    for exchange_id, client in exchanges.items():
+        markets = getattr(client, "markets", {}) or {}
+        if not isinstance(markets, dict) or not markets:
+            continue
+        current = set()
+        for market in markets.values():
+            if not isinstance(market, dict) or market.get("active") is False:
+                continue
+            if market.get("spot") is False or market.get("type") not in (None, "spot"):
+                continue
+            if str(market.get("quote") or "").upper() not in QUOTES:
+                continue
+            base = _coincarp_symbol(market.get("base"))
+            if base and base not in BLOCKLIST:
+                current.add(base)
+        previous_raw = cache.get(exchange_id)
+        if isinstance(previous_raw, list):
+            previous = {_coincarp_symbol(value) for value in previous_raw if _coincarp_symbol(value)}
+            added, removed = current - previous, previous - current
+            name = display.get(exchange_id, exchange_id)
+            for symbol in sorted(added)[:30]:
+                new_symbols.add(symbol)
+                alerts.append(f"🆕 إدراج سوق فوري جديد: {symbol} على {name}. تمت إضافته للمراقبة.")
+            for symbol in sorted(removed)[:30]:
+                alerts.append(f"⚠️ اختفاء سوق فوري/احتمال شطب: {symbol} من {name}. تحقق من إعلان المنصة؛ لا نفترض أنه شطب نهائي.")
+        cache[exchange_id] = sorted(current)
+    state["cex_market_watch"] = cache
+    print("CEX market changes:", json.dumps({
+        "new_symbols":len(new_symbols),"alerts":len(alerts),
+        "exchanges_checked":len(exchanges),
+    }, sort_keys=True), flush=True)
+    return sorted(new_symbols), alerts
+
+
 # -------------------- BingX listing and delisting announcements --------------------
 BINGX_ANNOUNCEMENT_TYPES = ("SpotListing", "InnovationListing", "Delisting")
 BINGX_ANNOUNCEMENT_URL = f"{BINGX}/openApi/content/v1/announcement"
@@ -2060,6 +2105,8 @@ def main() -> None:
     bingx_announcement_alerts, bingx_listing_symbols = fetch_bingx_announcements(state)
     cex_started=time.monotonic()
     books,exchanges,currencies=fetch_exchange_batch(EXCHANGES)
+    cex_market_listing_symbols, cex_market_change_alerts = track_cex_market_changes(state, exchanges)
+    bingx_listing_symbols = sorted(set(bingx_listing_symbols) | set(cex_market_listing_symbols))
     cex_elapsed=time.monotonic()-cex_started
     print("cex_diagnostics:",json.dumps(CEX_DIAGNOSTICS,ensure_ascii=False,sort_keys=True))
     if not books: print("no active CEX spot markets found",file=sys.stderr); sys.exit(1)
@@ -2256,8 +2303,8 @@ def main() -> None:
         if row[1] not in by_coin or row[0]>by_coin[row[1]][0]:by_coin[row[1]]=row
     final=sorted(by_coin.values(),key=lambda row:-row[0])[:MAX_ALERTS]
     sent=0; alert_started=time.monotonic()
-    if final or cex_confirmed or bingx_announcement_alerts:
-        alerts=bingx_announcement_alerts + [format_alert(row) for row in final] + [row["message"] for row in cex_confirmed]
+    if final or cex_confirmed or bingx_announcement_alerts or cex_market_change_alerts:
+        alerts=bingx_announcement_alerts + cex_market_change_alerts + [format_alert(row) for row in final] + [row["message"] for row in cex_confirmed]
         if send_alerts(alerts):
             for row in final:state["cool"][row[1]]=now
             for row in cex_confirmed:state["cool"][row["cool_key"]]=now
@@ -2268,7 +2315,7 @@ def main() -> None:
     diag["bingx_announcement_alerts"]=len(bingx_announcement_alerts)
     diag["bingx_listing_priority_symbols"]=len(bingx_listing_symbols)
     diag["low_liquidity_pools_seen"]=sum(1 for rows in found.values() for pool in rows.values() if num(pool.get("liq"))<10000)
-    diag["alerts_selected"]=len(final)+len(cex_confirmed)+len(bingx_announcement_alerts); diag["alerts_sent"]=sent
+    diag["alerts_selected"]=len(final)+len(cex_confirmed)+len(bingx_announcement_alerts)+len(cex_market_change_alerts); diag["alerts_sent"]=sent
     state["cool"]={k:v for k,v in state["cool"].items() if now-num(v)<86400}
     state["nodex"]={k:v for k,v in state["nodex"].items() if now-num(v)<NEG_CACHE_H*3600}
     state_started=time.monotonic(); save_state(state)
