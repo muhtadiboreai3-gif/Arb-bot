@@ -1033,6 +1033,16 @@ class _CoinCarpListParser(HTMLParser):
             self.tables.pop()
 
 
+def parse_coincarp_page_count(document: str) -> int:
+    """Return the last numbered CoinCarp meme page linked by the listing."""
+    page_numbers = [int(value) for value in re.findall(
+        r'/category/memes/pn_(\d+)\.html', document or "", re.I
+    )]
+    # CoinCarp currently renders 100 assets per page and exposes the last page
+    # in its pagination. Keep a defensive ceiling against malformed markup.
+    return max(1, min(500, max(page_numbers, default=1)))
+
+
 def parse_coincarp_list_html(document: str) -> list[dict]:
     parser = _CoinCarpListParser()
     parser.feed(document or "")
@@ -1149,19 +1159,35 @@ def load_coincarp(state: dict, cex_symbols: set[str]) -> tuple[set[str], dict[st
     if not old_assets or now - fetched_at >= COINCARP_CACHE_TTL:
         fresh: dict[str, dict] = {}
         successful_pages = 0
+        expected_pages = 0
         for url in COINCARP_LIST_PAGES:
             try:
-                records = parse_coincarp_list_html(fetch_coincarp_html(url))
-                if records:
-                    successful_pages += 1
-                    for item in records:
-                        fresh[item["slug"]] = item
-                else:
-                    print(f"CoinCarp list had no parseable assets: {url}", file=sys.stderr)
+                first_html = fetch_coincarp_html(url)
+                page_urls = [url]
+                if url.rstrip("/") == "https://www.coincarp.com/category/memes":
+                    page_count = parse_coincarp_page_count(first_html)
+                    page_urls.extend(
+                        f"https://www.coincarp.com/category/memes/pn_{page}.html"
+                        for page in range(2, page_count + 1)
+                    )
+                    print(f"CoinCarp meme pagination: {page_count} pages", file=sys.stderr)
+                expected_pages += len(page_urls)
+                for page_url in page_urls:
+                    try:
+                        document = first_html if page_url == url else fetch_coincarp_html(page_url)
+                        records = parse_coincarp_list_html(document)
+                        if records:
+                            successful_pages += 1
+                            for item in records:
+                                fresh[item["slug"]] = item
+                        else:
+                            print(f"CoinCarp list had no parseable assets: {page_url}", file=sys.stderr)
+                    except Exception as exc:
+                        print(f"CoinCarp list page unavailable ({type(exc).__name__}): {page_url}", file=sys.stderr)
             except Exception as exc:
                 print(f"CoinCarp list unavailable ({type(exc).__name__})", file=sys.stderr)
         if fresh:
-            if successful_pages == len(COINCARP_LIST_PAGES):
+            if expected_pages > 0 and successful_pages == expected_pages:
                 cache["assets"] = list(fresh.values())
                 cache["fetched_at"] = now
             else:
