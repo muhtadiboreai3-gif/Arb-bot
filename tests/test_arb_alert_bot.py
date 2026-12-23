@@ -195,6 +195,29 @@ class CoinCarpTests(unittest.TestCase):
         self.assertEqual(dex_symbols, ["BTC"])
         self.assertEqual(watch_symbols, [])
 
+    def test_detail_page_budget_rotates_without_skipping_coin_assets(self):
+        now = time.time()
+        state = {"coincarp_cache": {
+            "assets": [
+                {"slug": "aaa", "symbol": "AAA", "url": "https://www.coincarp.com/currencies/aaa/"},
+                {"slug": "bbb", "symbol": "BBB", "url": "https://www.coincarp.com/currencies/bbb/"},
+            ],
+            "details": {}, "fetched_at": now,
+        }}
+        def detail(url):
+            symbol = "AAA" if url.endswith("/aaa/") else "BBB"
+            return f'<h2><small class="nameSymbol">{symbol}</small></h2>'
+        with mock.patch.multiple(bot, COINCARP_ENABLED=True, CG_READY=True,
+                                 CG_SYMBOLS={"AAA", "BBB"}, COINCARP_MAX_DETAIL_FETCHES=1), \\
+             mock.patch.object(bot, "fetch_coincarp_html", side_effect=detail) as fetch:
+            bot.load_coincarp(state, {"AAA", "BBB"})
+            self.assertEqual(fetch.call_count, 1)
+            first_cursor = state["coincarp_cache"]["detail_cursor"]
+            bot.load_coincarp(state, {"AAA", "BBB"})
+        self.assertEqual(fetch.call_count, 2)
+        self.assertNotEqual(first_cursor, state["coincarp_cache"]["detail_cursor"])
+        self.assertEqual(set(state["coincarp_cache"]["details"]), {"aaa", "bbb"})
+
     def test_source_resolves_gainer_names_from_asset_pages_and_keeps_low_volume_assets(self):
         gainers = '<table id="biggestGainers"><tr><td><a href="/currencies/alpha/" title="Alpha Project">Alpha Project</a></td></tr></table>'
         memes = '<table id="coinlistTable"><tr data-symbol="LOW"><td><a href="/currencies/low-token/">Low 1 LOW</a></td><td>$3.2</td></tr></table>'
