@@ -1707,7 +1707,6 @@ def main() -> None:
         f"CoinGecko ready={CG_READY}",
         flush=True,
     )
-    print(f"DEX identity-eligible symbols={len(dex_symbols)}/{total_dex_symbols}; CoinGecko ready={CG_READY}")
     ordered=_rotate(dex_symbols,str(state.get("scan_cursor","")))
     todo=[s for s in ordered if now-num(state["nodex"].get(s,0))>NEG_CACHE_H*3600]
     print(f"spot symbols={len(symbols)} DEX queries={len(todo)} chains={CHAINS}")
