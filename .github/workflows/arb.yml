@@ -87,7 +87,7 @@ jobs:
           MAX_SYMBOLS: "0"
           MAX_ALERTS: ${{ vars.MAX_ALERTS }}
           MAX_MARKETS_PER_EXCHANGE: ${{ vars.MAX_MARKETS_PER_EXCHANGE }}
-          RUN_BUDGET_MIN: ${{ vars.RUN_BUDGET_MIN }}
+          RUN_BUDGET_MIN: "11"
           COOLDOWN_MIN: ${{ vars.COOLDOWN_MIN }}
           NO_DEX_CACHE_HOURS: ${{ vars.NO_DEX_CACHE_HOURS }}
           THREADS: ${{ vars.THREADS }}
