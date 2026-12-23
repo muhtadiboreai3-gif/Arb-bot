@@ -17,6 +17,43 @@ class DexSearchTests(unittest.TestCase):
             self.assertEqual(bot.dex_pools("O"), {})
 
 
+class DexQueryDiagnosticsTests(unittest.TestCase):
+    def test_completed_failed_and_successful_queries_are_counted(self):
+        todo = ["ALPHA", "EMPTY", "BROKEN"]
+        found = {symbol: {} for symbol in todo}
+        state = {"nodex": {}, "scan_cursor": "OLD"}
+
+        def lookup(symbol):
+            if symbol == "BROKEN":
+                raise RuntimeError("provider unavailable")
+            return {"bsc": {"symbol": symbol}} if symbol == "ALPHA" else {}
+
+        with mock.patch.multiple(bot, BUDGET_MIN=1, THREADS=3, DIAG_EVERY_MIN=0), \
+             mock.patch.object(bot, "dex_pools", side_effect=lookup):
+            metrics = bot.scan_dex_queries(todo, found, state, 100.0)
+
+        self.assertEqual(metrics["dex_queries_planned"], 3)
+        self.assertEqual(metrics["dex_results_processed"], 3)
+        self.assertEqual(metrics["dex_queries_succeeded"], 2)
+        self.assertEqual(metrics["dex_lookup_failures"], 1)
+        self.assertEqual(metrics["dex_queries_deferred"], 0)
+        self.assertEqual(state["scan_cursor"], "BROKEN")
+        self.assertEqual(state["nodex"], {"EMPTY": 100.0})
+
+    def test_budget_deferred_queries_are_counted_and_cursor_does_not_skip_them(self):
+        todo = ["ALPHA", "BETA", "GAMMA"]
+        found = {symbol: {} for symbol in todo}
+        state = {"nodex": {}, "scan_cursor": "OLD"}
+        with mock.patch.multiple(bot, BUDGET_MIN=-1, THREADS=2, DIAG_EVERY_MIN=0), \
+             mock.patch.object(bot, "dex_pools") as lookup:
+            metrics = bot.scan_dex_queries(todo, found, state, 100.0)
+
+        lookup.assert_not_called()
+        self.assertEqual(metrics["dex_results_processed"], 0)
+        self.assertEqual(metrics["dex_queries_deferred"], 3)
+        self.assertEqual(state["scan_cursor"], "OLD")
+
+
 class CoinCarpTests(unittest.TestCase):
     def test_list_parser_keeps_low_volume_category_assets_as_discovery_candidates(self):
         document = """

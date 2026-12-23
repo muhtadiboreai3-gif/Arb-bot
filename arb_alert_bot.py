@@ -8,7 +8,7 @@ Telegram alerts include the coin ticker and verified buy/sell venues.
 """
 from __future__ import annotations
 import base64, hashlib, hmac, json, os, re, sys, time, threading
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from decimal import Decimal
 from html.parser import HTMLParser
 from pathlib import Path
@@ -20,6 +20,9 @@ try:
     import ccxt
 except ImportError:
     ccxt = None
+
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(line_buffering=True)
 
 
 def env(name: str, default: str = "") -> str:
@@ -97,7 +100,7 @@ ORDERBOOK_DEPTH = max(1, min(500, int(envf("ORDERBOOK_DEPTH", 100))))
 BUDGET_MIN, COOLDOWN_MIN = max(1, envf("RUN_BUDGET_MIN", 4)), envf("COOLDOWN_MIN", 60)
 NEG_CACHE_H, THREADS = envf("NO_DEX_CACHE_HOURS", 6), max(1, int(envf("THREADS", 6)))
 CEX_WORKERS = max(1, min(12, int(envf("CEX_WORKERS", max(1, min(12, len(EXCHANGES)))))))
-DIAG_EVERY_MIN = envf("DIAG_EVERY_MIN", 0)
+DIAG_EVERY_MIN = max(0.0, envf("DIAG_EVERY_MIN", 1))
 MAX_CEX_RETRIES = max(0, min(1, int(envf("MAX_CEX_RETRIES", 1))))
 BLOCKLIST = {x.strip().upper() for x in env("BLOCKLIST", "USDT,USDC,BUSD,DAI,TUSD,USDP,FDUSD").split(",") if x.strip()}
 
@@ -1200,6 +1203,78 @@ def _rotate(items: list[str],cursor: str) -> list[str]:
     return items[pos:]+items[:pos]
 
 
+def scan_dex_queries(todo: list[str], found: dict, state: dict, now: float) -> dict:
+    """Run bounded read-only DEX discovery and report exact completed/deferred counts."""
+    started_at = time.monotonic()
+    progress_at = started_at
+    processed = lookup_failed = deferred = 0
+    last_started_index = -1
+
+    def search(symbol: str):
+        if time.monotonic() - started_at > BUDGET_MIN * 60:
+            return None, False
+        try:
+            return dex_pools(symbol), True
+        except requests.HTTPError as exc:
+            status = getattr(getattr(exc, "response", None), "status_code", None)
+            detail = f"HTTP {status}" if status else "HTTPError"
+            print(f"DEX lookup skipped {symbol} ({detail})", file=sys.stderr)
+            return None, True
+        except Exception as exc:
+            detail = str(exc) if isinstance(exc, RuntimeError) and str(exc).startswith("DexScreener ") else type(exc).__name__
+            print(f"DEX lookup skipped {symbol} ({detail})", file=sys.stderr)
+            return None, True
+
+    def progress() -> None:
+        pending = max(0, len(todo) - processed - deferred)
+        print("dex_query_progress:", json.dumps({
+            "planned": len(todo), "completed": processed,
+            "successful": processed - lookup_failed, "failed": lookup_failed,
+            "deferred": deferred, "pending": pending,
+            "budget_minutes": BUDGET_MIN,
+        }, sort_keys=True))
+
+    progress()
+    if todo:
+        with ThreadPoolExecutor(max_workers=THREADS) as executor:
+            futures = {
+                executor.submit(search, symbol): (index, symbol)
+                for index, symbol in enumerate(todo)
+            }
+            for future in as_completed(futures):
+                index, symbol = futures[future]
+                result, was_started = future.result()
+                if not was_started:
+                    deferred += 1
+                else:
+                    processed += 1
+                    last_started_index = max(last_started_index, index)
+                    if result is None:
+                        lookup_failed += 1
+                    else:
+                        found[symbol] = result
+                        if not result:
+                            state["nodex"][symbol] = now
+                if DIAG_EVERY_MIN > 0 and time.monotonic() - progress_at >= DIAG_EVERY_MIN * 60:
+                    progress_at = time.monotonic()
+                    progress()
+
+    if last_started_index >= 0:
+        # Executor tasks are dequeued in submission order; resume after the last query
+        # that actually started so budget-deferred symbols are revisited next run.
+        state["scan_cursor"] = todo[last_started_index]
+    metrics = {
+        "dex_queries_planned": len(todo),
+        "dex_results_processed": processed,
+        "dex_queries_succeeded": processed - lookup_failed,
+        "dex_lookup_failures": lookup_failed,
+        "dex_queries_deferred": deferred,
+        "dex_unprocessed": deferred,
+    }
+    print("dex_query_summary:", json.dumps(metrics, sort_keys=True))
+    return metrics
+
+
 def main() -> None:
     global BINGX_NETWORKS, COINCARP_ADDR
     if ccxt is None: print("ccxt missing: pip install ccxt",file=sys.stderr); sys.exit(1)
@@ -1232,39 +1307,16 @@ def main() -> None:
     ordered=_rotate(dex_symbols,str(state.get("scan_cursor","")))
     todo=[s for s in ordered if now-num(state["nodex"].get(s,0))>NEG_CACHE_H*3600]
     print(f"spot symbols={len(symbols)} DEX queries={len(todo)} chains={CHAINS}")
-    found={s:{} for s in ordered}; started_at=time.monotonic(); cursor=str(state.get("scan_cursor","")); deferred=0
-    processed=0; lookup_failed=0
-    def search(symbol: str):
-        if time.monotonic()-started_at>BUDGET_MIN*60:return symbol,None,False
-        try:return symbol,dex_pools(symbol),True
-        except requests.HTTPError as exc:
-            status = getattr(getattr(exc, "response", None), "status_code", None)
-            detail = f"HTTP {status}" if status else "HTTPError"
-            print(f"DEX lookup skipped {symbol} ({detail})",file=sys.stderr); return symbol,None,True
-        except Exception as exc:
-            detail = str(exc) if isinstance(exc, RuntimeError) and str(exc).startswith("DexScreener ") else type(exc).__name__
-            print(f"DEX lookup skipped {symbol} ({detail})",file=sys.stderr); return symbol,None,True
-    with ThreadPoolExecutor(max_workers=THREADS) as pool:
-        for index,(symbol,result,was_started) in enumerate(pool.map(search,todo)):
-            if not was_started:
-                deferred=len(todo)-index
-                break
-            cursor=symbol
-            processed+=1
-            if result is None:
-                lookup_failed+=1
-                continue
-            found[symbol]=result
-            if not result:state["nodex"][symbol]=now
-    state["scan_cursor"]=cursor
+    found={s:{} for s in ordered}
+    dex_metrics=scan_dex_queries(todo,found,state,now)
     for symbol in ordered:
         if found.get(symbol):state["nodex"].pop(symbol,None)
-    if deferred:print(f"run time budget reached; {deferred} queries deferred")
+    if dex_metrics["dex_queries_deferred"]:
+        print(f"run time budget reached; {dex_metrics['dex_queries_deferred']} queries deferred")
 
     candidates=[]; diag={"symbols":len(symbols),"coincarp_symbols":len(coincarp_symbols),
         "coincarp_contracts":sum(len(addresses) for chains in COINCARP_ADDR.values() for addresses in chains.values()),
-        "dex_queries_planned":len(todo),"dex_results_processed":processed,
-        "dex_lookup_failures":lookup_failed,"dex_unprocessed":deferred,"pools":0,"pool_filter_rejected":0,
+        **dex_metrics,"pools":0,"pool_filter_rejected":0,
         "ambiguous_rejected":0,"checked":0,"depth_rejected":0,"identity_rejected":0,
         "spread_rejected":0,"network_rejected":0,"candidates":0,"quote_cap":WALLET_MAX,"quote_confirmed":0}
     cool={str(k):num(v) for k,v in state["cool"].items()}
