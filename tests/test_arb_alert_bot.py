@@ -125,6 +125,30 @@ class CoinCarpTests(unittest.TestCase):
             ("bsc", evm.lower()), ("solana", solana),
         })
 
+    def test_watch_only_coincarp_assets_are_scanned_without_becoming_cex_routes(self):
+        cex_symbols = {"BTC", "ALPHA"}
+        coincarp_symbols = {"ALPHA", "LOW", "MEME"}
+        bingx_listing_symbols = ["BTC", "NEW"]
+        with mock.patch.object(bot, "CG_READY", True), mock.patch.object(
+            bot, "CG_SYMBOLS", {"BTC", "ALPHA"}
+        ):
+            dex_symbols, watch_symbols = bot.coincarp_dex_universe(
+                cex_symbols, coincarp_symbols, bingx_listing_symbols
+            )
+        self.assertEqual(watch_symbols, ["LOW", "MEME"])
+        self.assertEqual(dex_symbols, ["BTC", "ALPHA", "LOW", "MEME"])
+        self.assertNotIn("NEW", dex_symbols)
+
+    def test_cex_coin_without_verified_coingecko_identity_is_not_scanned(self):
+        with mock.patch.object(bot, "CG_READY", True), mock.patch.object(
+            bot, "CG_SYMBOLS", {"BTC"}
+        ):
+            dex_symbols, watch_symbols = bot.coincarp_dex_universe(
+                {"BTC", "UNVERIFIED"}, {"UNVERIFIED"}, []
+            )
+        self.assertEqual(dex_symbols, ["UNVERIFIED", "BTC"])
+        self.assertEqual(watch_symbols, [])
+
     def test_source_resolves_gainer_names_from_asset_pages_and_keeps_low_volume_assets(self):
         gainers = '<table id="biggestGainers"><tr><td><a href="/currencies/alpha/" title="Alpha Project">Alpha Project</a></td></tr></table>'
         memes = '<table id="coinlistTable"><tr data-symbol="LOW"><td><a href="/currencies/low-token/">Low 1 LOW</a></td><td>$3.2</td></tr></table>'
