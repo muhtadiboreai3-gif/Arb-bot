@@ -113,6 +113,13 @@ BLOCKLIST = {x.strip().upper() for x in env("BLOCKLIST", "USDT,USDC,BUSD,DAI,TUS
 
 BINGX = "https://open-api.bingx.com"
 DEXS_SEARCH = "https://api.dexscreener.com/latest/dex/search"
+DEXS_DISCOVERY_FEEDS = (
+    "https://api.dexscreener.com/token-profiles/latest/v1",
+    "https://api.dexscreener.com/token-boosts/latest/v1",
+    "https://api.dexscreener.com/token-boosts/top/v1",
+    "https://api.dexscreener.com/community-takeovers/latest/v1",
+)
+DEXS_DISCOVERY_CACHE_TTL = max(300, envf("DEXS_DISCOVERY_CACHE_TTL_SECONDS", 900))
 COINCARP_ENABLED = env("COINCARP_DISCOVERY", "1") == "1"
 COINCARP_LIST_PAGES = (
     "https://www.coincarp.com/gainers-losers/",
@@ -143,6 +150,7 @@ class Limiter:
         if delay: time.sleep(delay)
 
 LIMITER_DEX, LIMITER_CG, LIMITER_KYBER, LIMITER_JUPITER = Limiter(4.5), Limiter(.4), Limiter(2.5), Limiter(.45)
+LIMITER_DEX_DISCOVERY = Limiter(.8)
 LIMITER_COINCARP = Limiter(1.0)
 
 CEX_DIAGNOSTICS: dict[str, dict] = {}
@@ -1265,6 +1273,99 @@ def load_coincarp(state: dict, cex_symbols: set[str]) -> tuple[set[str], dict[st
     return source_symbols, addresses
 
 
+# -------------------- Multi-source DEX token discovery --------------------
+def load_dexscreener_discovery(state: dict) -> set[str]:
+    """Use public profile/boost feeds as discovery hints, never as trade proof."""
+    cache = state.get("dexscreener_discovery")
+    if not isinstance(cache, dict):
+        cache = {}
+    now = time.time()
+    if now - num(cache.get("fetched_at")) < DEXS_DISCOVERY_CACHE_TTL:
+        return {_coincarp_symbol(value) for value in cache.get("symbols", []) if _coincarp_symbol(value)}
+
+    chain_ids = {
+        str(cfg.get("dex_chain_id", chain)).lower(): chain
+        for chain, cfg in CHAIN_CONFIG.items() if chain in CHAINS
+    }
+    addresses: dict[str, set[str]] = {}
+    feed_items = 0
+    for url in DEXS_DISCOVERY_FEEDS:
+        try:
+            LIMITER_DEX_DISCOVERY.wait()
+            response = requests.get(url, headers={"User-Agent": "arb-alert/5.0"}, timeout=20)
+            response.raise_for_status()
+            rows = response.json()
+            if isinstance(rows, dict):
+                rows = rows.get("data") or rows.get("tokens") or []
+            if not isinstance(rows, list):
+                continue
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                chain_id = str(row.get("chainId") or "").lower()
+                chain = chain_ids.get(chain_id)
+                address = token_address(chain, row.get("tokenAddress")) if chain else ""
+                if address:
+                    addresses.setdefault(chain, set()).add(address)
+                    feed_items += 1
+        except Exception as exc:
+            print(f"DexScreener discovery feed unavailable ({type(exc).__name__}): {url}", file=sys.stderr)
+
+    symbols: set[str] = set()
+    resolved_tokens = 0
+    for chain, values in addresses.items():
+        chain_id = str(CHAIN_CONFIG[chain].get("dex_chain_id", chain)).lower()
+        ordered = sorted(values)
+        for offset in range(0, len(ordered), 30):
+            batch = ordered[offset:offset + 30]
+            try:
+                LIMITER_DEX.wait()
+                response = requests.get(
+                    f"https://api.dexscreener.com/tokens/v1/{chain_id}/" + ",".join(batch),
+                    headers={"User-Agent": "arb-alert/5.0"}, timeout=25,
+                )
+                response.raise_for_status()
+                pairs = response.json()
+                if isinstance(pairs, dict):
+                    pairs = pairs.get("pairs") or []
+                for pair in pairs if isinstance(pairs, list) else []:
+                    if not isinstance(pair, dict):
+                        continue
+                    base = pair.get("baseToken") or {}
+                    address = token_address(chain, base.get("address"))
+                    if address not in set(batch):
+                        continue
+                    symbol = _coincarp_symbol(base.get("symbol"))
+                    if symbol and symbol not in BLOCKLIST:
+                        symbols.add(symbol)
+                        resolved_tokens += 1
+            except Exception as exc:
+                print(f"DexScreener token batch unavailable on {chain} ({type(exc).__name__})", file=sys.stderr)
+
+    if symbols:
+        cache = {
+            "fetched_at": now, "symbols": sorted(symbols),
+            "feed_token_addresses": sum(len(values) for values in addresses.values()),
+            "resolved_tokens": resolved_tokens,
+        }
+        state["dexscreener_discovery"] = cache
+    elif cache.get("symbols"):
+        state["dexscreener_discovery"] = cache
+        symbols = {_coincarp_symbol(value) for value in cache.get("symbols", []) if _coincarp_symbol(value)}
+    else:
+        state["dexscreener_discovery"] = {
+            "fetched_at": now, "symbols": [],
+            "feed_token_addresses": sum(len(values) for values in addresses.values()),
+            "resolved_tokens": 0,
+        }
+    print("DexScreener discovery:", json.dumps({
+        "feeds": len(DEXS_DISCOVERY_FEEDS), "feed_items": feed_items,
+        "unique_addresses": sum(len(values) for values in addresses.values()),
+        "resolved_tokens": resolved_tokens, "symbols": len(symbols),
+    }, sort_keys=True), flush=True)
+    return symbols
+
+
 # -------------------- DexScreener pool discovery --------------------
 def dex_pools(symbol: str) -> dict[str,dict]:
     symbol = symbol.strip().upper()
@@ -1715,20 +1816,26 @@ def main() -> None:
     if MAX_SYMBOLS: symbols=symbols[:MAX_SYMBOLS]
     cex_symbols = {split_multiplier(s)[0] for s in symbols}
     coincarp_symbols, COINCARP_ADDR = load_coincarp(state, cex_symbols)
+    dexscreener_symbols = load_dexscreener_discovery(state)
     identity_elapsed=time.monotonic()-identity_started
-    # CoinCarp is also a watch-only discovery source: search its assets even
+    # CoinCarp and DexScreener feeds discover assets before CEX listing too.
+    # Neither feed creates an executable route without an active CEX market
+    # and verified contract identity.
     # before they have a CEX market. These symbols never become executable
     # routes by themselves; the route loop below still iterates active CEX
     # markets and requires exact CoinGecko contract identity.
+    all_discovery_symbols = coincarp_symbols | dexscreener_symbols
     dex_symbols, coincarp_watch_symbols = coincarp_dex_universe(
-        cex_symbols, coincarp_symbols, bingx_listing_symbols
+        cex_symbols, all_discovery_symbols, bingx_listing_symbols
     )
     total_dex_symbols = len(dex_symbols)
     # Keep strict identity gating for assets with an active CEX market. For
     # watch-only assets, DEX discovery is informational and cannot emit a
     # route alert; this lets the scanner notice pools before CEX listing.
     print(
-        f"CoinCarp watch-only symbols={len(coincarp_watch_symbols)}; "
+        f"CoinCarp symbols={len(coincarp_symbols)}; "
+        f"DexScreener discovery symbols={len(dexscreener_symbols)}; "
+        f"combined watch-only symbols={len(coincarp_watch_symbols)}; "
         f"DEX identity-eligible symbols={len(dex_symbols)}/{total_dex_symbols}; "
         f"CoinGecko ready={CG_READY}",
         flush=True,
@@ -1752,6 +1859,7 @@ def main() -> None:
 
     diag={"symbols":len(symbols),"coincarp_symbols":len(coincarp_symbols),
         "coincarp_watch_symbols":len(coincarp_watch_symbols),
+        "dexscreener_discovery_symbols":len(dexscreener_symbols),
         "coincarp_watch_pools_seen":sum(1 for symbol in coincarp_watch_symbols if found.get(symbol)),
         "coincarp_contracts":sum(len(addresses) for chains in COINCARP_ADDR.values() for addresses in chains.values()),
         **dex_metrics,"pools":0,"pool_filter_rejected":0,
