@@ -710,6 +710,53 @@ def cex_cex_candidates(books: dict[str, dict], limit: int | None = None) -> list
     return candidates[:max(1, limit or CEX_CEX_MAX_PAIRS)]
 
 
+def cex_cex_transfer_route(candidate: dict, currencies: dict, base_amount: float, sell_bid: float) -> dict | None:
+    """Require matching, explicitly open withdrawal/deposit networks and identical token contracts."""
+    symbol = str(candidate.get("symbol") or "").upper()
+    base_symbol, _ = split_multiplier(symbol)
+    def records(exchange_id: str) -> list[dict]:
+        if exchange_id == "bingx":
+            rowset = BINGX_NETWORKS.get(symbol) or BINGX_NETWORKS.get(base_symbol) or {}
+            return [dict(row) for row in rowset.values() if isinstance(row, dict)]
+        currency_map = currencies.get(exchange_id, {})
+        currency = next((value for key, value in currency_map.items()
+                         if str(key).upper() in {symbol, base_symbol}), None) if isinstance(currency_map, dict) else None
+        return cex_network_records(currency, base_symbol) if isinstance(currency, dict) else []
+    buy_rows = records(candidate.get("buy_exchange"))
+    sell_rows = records(candidate.get("sell_exchange"))
+    options = []
+    for buy in buy_rows:
+        if buy.get("wd") is not True or not buy.get("contract"):
+            continue
+        for sell in sell_rows:
+            if sell.get("chain") != buy.get("chain") or sell.get("dep") is not True:
+                continue
+            if not sell.get("contract") or contract(sell.get("contract")) != contract(buy.get("contract")):
+                continue
+            minimum_withdraw = num(buy.get("min_withdraw"))
+            minimum_deposit = num(sell.get("min_deposit"))
+            if minimum_withdraw > 0 and base_amount < minimum_withdraw:
+                continue
+            if minimum_deposit > 0 and base_amount < minimum_deposit:
+                continue
+            if buy.get("fee_known") is not True:
+                continue
+            fee = num(buy.get("fee"))
+            fee_asset = str(buy.get("fee_asset") or base_symbol).upper()
+            if fee_asset in {symbol, base_symbol}:
+                fee_usd = fee * sell_bid
+            elif fee_asset in QUOTES:
+                fee_usd = fee
+            elif fee == 0:
+                fee_usd = 0.0
+            else:
+                continue
+            options.append({"chain":buy.get("chain"),"withdraw_fee":fee,"fee_asset":fee_asset,
+                            "fee_usd":fee_usd,"min_withdraw":minimum_withdraw,
+                            "min_deposit":minimum_deposit,"contract":contract(buy.get("contract"))})
+    return min(options, key=lambda row: row["fee_usd"]) if options else None
+
+
 def cex_cex_confirmed_net(candidate: dict, buy_depth: tuple | None,
                           sell_bid_vwap: float | None) -> float | None:
     """Calculate net return after selling the exact base quantity bought."""
@@ -722,7 +769,7 @@ def cex_cex_confirmed_net(candidate: dict, buy_depth: tuple | None,
         return None
     buy_fee = cex_fee_pct(candidate["buy_exchange"]) / 100
     sell_fee = cex_fee_pct(candidate["sell_exchange"]) / 100
-    return (sell_bid * (1 - sell_fee) / (buy_ask * (1 + buy_fee)) - 1) * 100 - EXTRA_COST / TRADE_SIZE * 100
+    return (sell_bid * (1 - sell_fee) / (buy_ask * (1 + buy_fee)) - 1) * 100 - EXTRA_COST / TRADE_SIZE * 100 - num(transfer.get("fee_usd")) / TRADE_SIZE * 100
 
 
 def format_cex_cex_alert(candidate: dict, net_pct: float) -> str:
@@ -741,7 +788,9 @@ def format_cex_cex_alert(candidate: dict, net_pct: float) -> str:
         f"💵 حجم الصفقة الذي تم فحصه: {TRADE_SIZE:.2f} {candidate['quote']}\n"
         f"📈 صافي الربح التقديري بعد الرسوم والتكاليف المحسوبة: {net_pct:.2f}%\n"
         "✅ تم فحص دفتر الطلبات للكمية كاملةً، وليس السعر الظاهر فقط.\n"
-        "⚠️ لم يتم التأكد من توفر الرصيد أو الإيداع والسحب على المنصتين. "
+        "🌐 شبكة الإيداع والسحب والعقد المتطابق تم التحقق منها: " + str(candidate.get("transfer", {}).get("chain", "غير معروف")) + ".\n"
+        "رسوم السحب المقدرة داخلة في صافي الربح؛ وقد تتغير حالة الشبكة بعد الفحص.\n"
+        "⚠️ لم يتم التأكد من توفر الرصيد أو تنفيذ التحويل الفعلي. "
         "قد يختلف الربح الفعلي عند التنفيذ بسبب تغير الأسعار والرسوم.\n"
         "🛡️ هذا تنبيه للمراقبة فقط؛ البوت لم ينفذ أي عملية شراء أو بيع."
     )
@@ -2070,6 +2119,7 @@ def main() -> None:
             if network is None:diag["network_rejected"]+=1;continue
             candidates.append((preliminary,symbol,ex,chain,direction,bid,ask,exact,price,pool,risky,network,exchanges[ex],pair))
     cex_confirmed=[]
+    cex_network_rejected = 0
     for route in cex_routes:
         key=f"cex-cex:{route['symbol']}:{route['buy_exchange']}:{route['sell_exchange']}"
         if now-cool.get(key,0)<COOLDOWN_MIN*60:
@@ -2083,14 +2133,19 @@ def main() -> None:
         sell_bid_vwap=orderbook_sell_vwap(
             exchanges[route["sell_exchange"]],route["sell_pair"],base_amount
         )
-        net=cex_cex_confirmed_net(route,buy_depth,sell_bid_vwap)
+        transfer = cex_cex_transfer_route(route, currencies, base_amount, num(sell_bid_vwap)) if sell_bid_vwap else None
+        if not transfer:
+            cex_network_rejected += 1
+            continue
+        route["transfer"] = transfer
+        net=cex_cex_confirmed_net(route,buy_depth,sell_bid_vwap,transfer)
         if net is None or net < CEX_CEX_MIN_NET_PCT:
             continue
         cex_confirmed.append({"cool_key":key,"message":format_cex_cex_alert(route,net),"net_pct":net})
         if len(cex_confirmed)>=MAX_ALERTS:
             break
     print("cex_cex_confirmation:",json.dumps({
-        "pre_screened":len(cex_routes),"confirmed":len(cex_confirmed),
+        "pre_screened":len(cex_routes),"confirmed":len(cex_confirmed),"network_rejected":cex_network_rejected,
     },sort_keys=True),flush=True)
     diag["candidates"]=len(candidates)
     stage_timings["candidate_evaluation_seconds"]=round(time.monotonic()-candidate_started,3)
