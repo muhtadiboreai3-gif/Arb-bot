@@ -11,6 +11,52 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import arb_alert_bot as bot
 
 
+class BingXAnnouncementTests(unittest.TestCase):
+    def test_extracts_symbols_from_listing_announcement(self):
+        self.assertEqual(
+            bot._announcement_symbol_candidates("BingX will list NewEra (NEA) and ABCD (ABCD)"),
+            ["NEA", "ABCD"],
+        )
+
+    def test_new_listing_and_delisting_notices_are_alerted_once(self):
+        responses = {
+            "SpotListing": {"code": 0, "data": {"list": [{
+                "title": "BingX lists NewEra (NEA)", "content": "NEA/USDT",
+                "url": "https://bingx.com/list/nea", "releaseTime": "2026-12-24 10:00:00",
+            }]}},
+            "InnovationListing": {"code": 0, "data": {"list": []}},
+            "Delisting": {"code": 0, "data": {"list": [{
+                "title": "BingX delists OLD (OLD)", "content": "",
+                "url": "https://bingx.com/delist/old", "releaseTime": "2026-12-24 10:01:00",
+            }]}},
+        }
+        def request(method, url, **kwargs):
+            category = kwargs["params"]["contentType"]
+            response = mock.Mock()
+            response.json.return_value = responses[category]
+            response.raise_for_status.return_value = None
+            return response
+
+        state = {"bingx_announcement_seen": []}
+        with mock.patch.object(bot.LIMITER_COINCARP, "wait"), mock.patch.object(bot.requests, "get", side_effect=request):
+            alerts, symbols = bot.fetch_bingx_announcements(state)
+            self.assertEqual(len(alerts), 2)
+            self.assertIn("NEA", symbols)
+            alerts_again, _ = bot.fetch_bingx_announcements(state)
+        self.assertEqual(alerts_again, [])
+
+    def test_first_run_seeds_old_announcements_without_spamming_history(self):
+        response = mock.Mock()
+        response.json.return_value = {"code": 0, "data": {"list": [{
+            "title": "BingX will list TOKEN (TOKEN)", "url": "https://bingx.com/list/token",
+        }]}}
+        response.raise_for_status.return_value = None
+        with mock.patch.object(bot.LIMITER_COINCARP, "wait"), mock.patch.object(bot.requests, "get", return_value=response):
+            alerts, symbols = bot.fetch_bingx_announcements({})
+        self.assertEqual(alerts, [])
+        self.assertIn("TOKEN", symbols)
+
+
 class DexSearchTests(unittest.TestCase):
     def test_short_symbol_is_skipped_without_http(self):
         with mock.patch.object(bot.requests, "get", side_effect=AssertionError("HTTP must not be called")):
@@ -381,6 +427,14 @@ class SolanaSupportTests(unittest.TestCase):
 
 
 class LiquidityVolumeTests(unittest.TestCase):
+    def test_low_liquidity_is_reported_in_confirmed_dex_alert_without_hiding_opportunity(self):
+        row = (12.0, "ABC", "bingx", "bsc", "dex2cex", 1, 1, True, 1,
+               {"liq": 250, "vol": 40, "txn": 3})
+        message = bot.format_alert(row)
+        self.assertIn("سيولة مجمع DEX", message)
+        self.assertIn("ضعيفة جداً", message)
+        self.assertIn("صعوبة في تنفيذ الكمية", message)
+
     def test_zero_volume_cex_market_is_kept_for_orderbook_validation(self):
         class FakeExchange:
             id = "testcex"
