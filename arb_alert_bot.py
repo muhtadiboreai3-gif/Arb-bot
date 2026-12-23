@@ -758,9 +758,9 @@ def cex_cex_transfer_route(candidate: dict, currencies: dict, base_amount: float
 
 
 def cex_cex_confirmed_net(candidate: dict, buy_depth: tuple | None,
-                          sell_bid_vwap: float | None) -> float | None:
-    """Calculate net return after selling the exact base quantity bought."""
-    if not buy_depth or sell_bid_vwap is None:
+                          sell_bid_vwap: float | None, transfer: dict | None = None) -> float | None:
+    """Calculate net return after depth, trading fees, and confirmed transfer fee."""
+    if not transfer or not buy_depth or sell_bid_vwap is None:
         return None
     buy_ask, sell_bid = num(buy_depth[1]), num(sell_bid_vwap)
     if buy_ask <= 0 or sell_bid <= 0:
