@@ -86,6 +86,24 @@ class DexSearchTests(unittest.TestCase):
         self.assertEqual(state["dexscreener_discovery"]["resolved_tokens"], 1)
         self.assertEqual(limiter.wait.call_count, len(bot.DEXS_DISCOVERY_FEEDS))
 
+    def test_birdeye_trending_is_optional_and_resolves_only_valid_addresses(self):
+        token = "0x" + "d" * 40
+        def request(url, **kwargs):
+            self.assertEqual(kwargs["headers"]["x-chain"], "base")
+            response = mock.Mock()
+            response.json.return_value = {"data":{"tokens":[{"address":token,"symbol":"BIRD"},{"address":"not-an-address","symbol":"BAD"}]}}
+            response.raise_for_status.return_value = None
+            return response
+        state = {}
+        with mock.patch.object(bot, "BIRDEYE_KEY", "test-key"), mock.patch.object(bot, "CHAINS", ["base"]), mock.patch.object(bot, "LIMITER_BIRDEYE"), mock.patch.object(bot.requests, "get", side_effect=request):
+            symbols = bot.load_birdeye_discovery(state)
+        self.assertEqual(symbols, {"BIRD"})
+        self.assertEqual(state["birdeye_discovery"]["last_chain"], "base")
+
+    def test_birdeye_discovery_is_disabled_without_api_key(self):
+        with mock.patch.object(bot, "BIRDEYE_KEY", ""):
+            self.assertEqual(bot.load_birdeye_discovery({}), set())
+
     def test_geckoterminal_trending_and_new_pools_add_only_supported_token_symbols(self):
         good = {"type": "token", "id": "base_0x" + "b" * 40, "attributes": {"symbol": "GECKO"}}
         bad = {"type": "token", "id": "unknown_0x" + "c" * 40, "attributes": {"symbol": "NOPE"}}
