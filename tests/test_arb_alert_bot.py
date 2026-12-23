@@ -101,6 +101,11 @@ class DexQueryDiagnosticsTests(unittest.TestCase):
 
 
 class CoinCarpTests(unittest.TestCase):
+    def test_page_count_reads_last_coin_meme_pagination_link(self):
+        document = '<a href="/category/memes/pn_2.html">2</a><a href="https://www.coincarp.com/category/memes/pn_64.html">64</a>'
+        self.assertEqual(bot.parse_coincarp_page_count(document), 64)
+        self.assertEqual(bot.parse_coincarp_page_count("<html>no pagination</html>"), 1)
+
     def test_list_parser_keeps_low_volume_category_assets_as_discovery_candidates(self):
         document = """
         <table id="biggestGainers"><tr><td><a href="/currencies/alpha/" title="ALPHA">Alpha</a></td></tr></table>
