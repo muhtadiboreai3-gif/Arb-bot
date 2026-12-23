@@ -659,6 +659,9 @@ def cex_cex_candidates(books: dict[str, dict], limit: int | None = None) -> list
             by_asset.setdefault(str(symbol).upper(), []).append((exchange_id, row))
     candidates = []
     for symbol, venues in by_asset.items():
+        base_symbol, _ = split_multiplier(symbol)
+        if symbol in BLOCKLIST or base_symbol in BLOCKLIST:
+            continue
         for buy_exchange, buy_row in venues:
             buy_ask, buy_pair = num(buy_row[1]), str(buy_row[4])
             buy_quote = _pair_quote_currency(buy_pair)
@@ -705,7 +708,7 @@ def format_cex_cex_alert(candidate: dict, net_pct: float) -> str:
         f"🔎 CEX–CEX arbitrage watch | {candidate['symbol']}\n"
         f"Buy: {candidate['buy_exchange']} ({candidate['buy_pair']})\n"
         f"Sell: {candidate['sell_exchange']} ({candidate['sell_pair']})\n"
-        f"Size checked: {TRADE_SIZE:.2f} {candidate['quote']} | Estimated net after CEX fees: {net_pct:.2f}%\n"
+        f"Size checked: {TRADE_SIZE:.2f} {candidate['quote']} | Estimated net after configured fees/costs: {net_pct:.2f}%\n"
         "Order-book VWAP checked for the full quote size. "
         "Transfers, balances, and deposit/withdraw status are NOT confirmed. "
         "Read-only alert; no trade was placed."
@@ -1719,6 +1722,6 @@ def main() -> None:
     stage_timings["total_elapsed_seconds"]=round(time.monotonic()-run_started,3)
     diag["stage_timings_seconds"]=stage_timings
     print("scan_diagnostics:",json.dumps(diag,ensure_ascii=False,sort_keys=True))
-    print(f"done: {sent} verified route alerts")
+    print(f"done: {sent} alerts sent")
 
 if __name__=="__main__":main()
