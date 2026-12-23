@@ -30,7 +30,7 @@ class BingXAnnouncementTests(unittest.TestCase):
                 "url": "https://bingx.com/delist/old", "releaseTime": "2026-12-24 10:01:00",
             }]}},
         }
-        def request(method, url, **kwargs):
+        def request(url, **kwargs):
             category = kwargs["params"]["contentType"]
             response = mock.Mock()
             response.json.return_value = responses[category]
