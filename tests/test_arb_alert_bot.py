@@ -955,18 +955,41 @@ class CexCexArbitrageTests(unittest.TestCase):
                                  TRADE_SIZE=10, EXTRA_COST=0):
             self.assertEqual(bot.cex_cex_candidates(books), [])
 
+    def test_cex_cex_requires_same_open_network_and_contract(self):
+        candidate = {"symbol":"COIN","buy_exchange":"alpha","sell_exchange":"beta"}
+        address = "0x" + "a" * 40
+        rows = {
+            "alpha":[{"chain":"ethereum","wd":True,"contract":address,"fee":0.01,"fee_asset":"COIN","fee_known":True}],
+            "beta":[{"chain":"ethereum","dep":True,"contract":address,"fee":0,"fee_asset":"COIN","fee_known":True}],
+        }
+        with mock.patch.object(bot, "cex_network_records", side_effect=lambda currency, symbol: rows[currency["exchange"]]), mock.patch.object(bot, "BINGX_NETWORKS", {}):
+            route = bot.cex_cex_transfer_route(candidate, {"alpha":{"COIN":{"exchange":"alpha"}},"beta":{"COIN":{"exchange":"beta"}}}, 1.0, 10.0)
+        self.assertIsNotNone(route)
+        self.assertEqual(route["chain"], "ethereum")
+        self.assertAlmostEqual(route["fee_usd"], 0.1)
+
+    def test_cex_cex_rejects_unknown_or_mismatched_transfer(self):
+        candidate = {"symbol":"COIN","buy_exchange":"alpha","sell_exchange":"beta"}
+        rows = {
+            "alpha":[{"chain":"ethereum","wd":None,"contract":"0x" + "a"*40,"fee":0,"fee_asset":"COIN","fee_known":True}],
+            "beta":[{"chain":"ethereum","dep":True,"contract":"0x" + "b"*40,"fee":0,"fee_asset":"COIN","fee_known":True}],
+        }
+        with mock.patch.object(bot, "cex_network_records", side_effect=lambda currency, symbol: rows[currency["exchange"]]), mock.patch.object(bot, "BINGX_NETWORKS", {}):
+            route = bot.cex_cex_transfer_route(candidate, {"alpha":{"COIN":{"exchange":"alpha"}},"beta":{"COIN":{"exchange":"beta"}}}, 1.0, 10.0)
+        self.assertIsNone(route)
+
     def test_confirmation_uses_both_orderbooks_and_fees(self):
         candidate = {"buy_exchange": "alpha", "sell_exchange": "beta"}
         with mock.patch.multiple(bot, TRADE_SIZE=10, EXTRA_COST=0, MAX_SPREAD=30,
                                  FEES={"alpha": 0.1, "beta": 0.1}):
-            net = bot.cex_cex_confirmed_net(candidate, (9.9, 10.0), 10.6)
+            net = bot.cex_cex_confirmed_net(candidate, (9.9, 10.0), 10.6, {"fee_usd":0})
         self.assertIsNotNone(net)
         self.assertGreater(net, 4.0)
 
     def test_confirmation_rejects_missing_orderbook(self):
         candidate = {"buy_exchange": "alpha", "sell_exchange": "beta"}
         with mock.patch.multiple(bot, TRADE_SIZE=10, EXTRA_COST=0, MAX_SPREAD=30):
-            self.assertIsNone(bot.cex_cex_confirmed_net(candidate, None, 10.6))
+            self.assertIsNone(bot.cex_cex_confirmed_net(candidate, None, 10.6, {"fee_usd":0}))
 
     def test_alert_discloses_unconfirmed_transfers_and_read_only_mode(self):
         message = bot.format_cex_cex_alert({
