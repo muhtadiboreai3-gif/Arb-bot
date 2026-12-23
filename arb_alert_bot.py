@@ -130,6 +130,7 @@ COINCARP_LIST_PAGES = (
 )
 COINCARP_CACHE_TTL = max(300, envf("COINCARP_CACHE_TTL_SECONDS", 900))
 COINCARP_DETAIL_TTL = max(3600, envf("COINCARP_DETAIL_TTL_SECONDS", 86400))
+COINCARP_MAX_DETAIL_FETCHES = max(1, min(500, int(envf("COINCARP_MAX_DETAIL_FETCHES_PER_RUN", 90))))
 CG_BASE = env("COINGECKO_API_BASE", "https://api.coingecko.com/api/v3").rstrip("/")
 KYBER_BASE = env("KYBER_API_BASE", "https://aggregator-api.kyberswap.com").rstrip("/")
 JUPITER_BASE = env("JUPITER_API_BASE", "https://api.jup.ag/swap/v2").rstrip("/")
@@ -1219,7 +1220,12 @@ def load_coincarp(state: dict, cex_symbols: set[str]) -> tuple[set[str], dict[st
     cex_symbols.discard("")
     details = cache.get("details") if isinstance(cache.get("details"), dict) else {}
     detail_requests = 0
-    for item in assets:
+    detail_cursor = str(cache.get("detail_cursor") or "")
+    cursor_index = next((i for i, row in enumerate(assets) if str(row.get("slug") or "") == detail_cursor), -1)
+    ordered_assets = assets[cursor_index + 1:] + assets[:cursor_index + 1] if cursor_index >= 0 else assets
+    last_detail_slug = detail_cursor
+    deferred_detail_candidates = 0
+    for item in ordered_assets:
         slug = str(item.get("slug") or "")
         if not slug or not item.get("url"):
             continue
@@ -1235,18 +1241,25 @@ def load_coincarp(state: dict, cex_symbols: set[str]) -> tuple[set[str], dict[st
         lookup_symbol = bool(item.get("lookup_symbol")) or not symbol
         if success_fresh or failed_recently or (symbol and not candidate and not lookup_symbol):
             continue
+        if detail_requests >= COINCARP_MAX_DETAIL_FETCHES:
+            deferred_detail_candidates += 1
+            continue
         try:
             result = parse_coincarp_detail_html(fetch_coincarp_html(str(item["url"])))
             detail_requests += 1
+            last_detail_slug = slug
             resolved_symbol = result["symbol"] or symbol
             if resolved_symbol:
                 item["symbol"] = resolved_symbol
             details[slug] = {"ok": True, "fetched_at": now, "symbol": resolved_symbol, "contracts": result["contracts"]}
         except Exception as exc:
             detail_requests += 1
+            last_detail_slug = slug
             details[slug] = {"ok": False, "attempted_at": now, "symbol": symbol, "contracts": (cached or {}).get("contracts", [])}
             print(f"CoinCarp asset details unavailable for {slug} ({type(exc).__name__})", file=sys.stderr)
 
+    if last_detail_slug:
+        cache["detail_cursor"] = last_detail_slug
     source_symbols = {_coincarp_symbol(item.get("symbol")) for item in assets}
     source_symbols.discard("")
     cache["assets"] = assets
@@ -1273,7 +1286,7 @@ def load_coincarp(state: dict, cex_symbols: set[str]) -> tuple[set[str], dict[st
 
     cache["details"] = details
     state["coincarp_cache"] = cache
-    print(f"CoinCarp discovery symbols={len(source_symbols)} detail pages fetched={detail_requests} CEX-matched assets={len(detail_candidates)} contracts={sum(len(v) for chains in addresses.values() for v in chains.values())}")
+    print(f"CoinCarp discovery symbols={len(source_symbols)} detail pages fetched={detail_requests} detail candidates deferred={deferred_detail_candidates} CEX-matched assets={len(detail_candidates)} contracts={sum(len(v) for chains in addresses.values() for v in chains.values())}")
     return source_symbols, addresses
 
 
