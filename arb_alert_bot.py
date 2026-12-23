@@ -686,11 +686,11 @@ def cex_cex_candidates(books: dict[str, dict], limit: int | None = None) -> list
 
 
 def cex_cex_confirmed_net(candidate: dict, buy_depth: tuple | None,
-                          sell_depth: tuple | None) -> float | None:
-    """Calculate net return using full-size order-book VWAP on both venues."""
-    if not buy_depth or not sell_depth:
+                          sell_bid_vwap: float | None) -> float | None:
+    """Calculate net return after selling the exact base quantity bought."""
+    if not buy_depth or sell_bid_vwap is None:
         return None
-    buy_ask, sell_bid = num(buy_depth[1]), num(sell_depth[0])
+    buy_ask, sell_bid = num(buy_depth[1]), num(sell_bid_vwap)
     if buy_ask <= 0 or sell_bid <= 0:
         return None
     if MAX_SPREAD > 0 and (sell_bid / buy_ask - 1) * 100 > MAX_SPREAD:
@@ -1661,7 +1661,14 @@ def main() -> None:
             continue
         buy_depth=depth_cache.get((route["buy_exchange"],route["buy_pair"]))
         sell_depth=depth_cache.get((route["sell_exchange"],route["sell_pair"]))
-        net=cex_cex_confirmed_net(route,buy_depth,sell_depth)
+        if not buy_depth or not sell_depth or num(buy_depth[1]) <= 0:
+            continue
+        # Sell the exact base quantity acquired with TRADE_SIZE quote currency.
+        base_amount=TRADE_SIZE/num(buy_depth[1])
+        sell_bid_vwap=orderbook_sell_vwap(
+            exchanges[route["sell_exchange"]],route["sell_pair"],base_amount
+        )
+        net=cex_cex_confirmed_net(route,buy_depth,sell_bid_vwap)
         if net is None or net < CEX_CEX_MIN_NET_PCT:
             continue
         cex_confirmed.append({"cool_key":key,"message":format_cex_cex_alert(route,net),"net_pct":net})
