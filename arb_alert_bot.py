@@ -826,7 +826,7 @@ def bingx_networks() -> dict[str, dict]:
                 if chain:
                     records[chain] = {"chain":chain,"dep":flag(row.get("depositEnable")),"wd":flag(row.get("withdrawEnable")),
                                       "contract":contract(row.get("contractAddress")),"fee":num(row.get("withdrawFee")),
-                                      "fee_asset":symbol,"min_deposit":num(row.get("depositMin")),"min_withdraw":num(row.get("withdrawMin"))}
+                                      "fee_asset":symbol,"min_deposit":num(row.get("depositMin")),"min_withdraw":num(row.get("withdrawMin")),"fee_known":"withdrawFee" in row}
             if symbol and records: out[symbol] = records
         print(f"BingX network records: {len(out)} currencies")
         return out
@@ -866,7 +866,7 @@ def cex_network_records(currency: dict, symbol: str) -> list[dict]:
         fee_asset = str(row.get("feeAssetCode") or row.get("feeCode") or row.get("feeCurrency") or symbol).upper()
         out.append({"chain":chain,"dep":dep,"wd":wd,"contract":find_contract(row),"fee":fee,"fee_asset":fee_asset,
                     "min_deposit":num(row.get("minDeposit",row.get("depositMin"))),
-                    "min_withdraw":num(row.get("withdrawMin",row.get("minLimit")))})
+                    "min_withdraw":num(row.get("withdrawMin",row.get("minLimit"))),"fee_known":any(name in row for name in ("fee","withdrawFee","withdrawFeeRate"))})
     return out
 
 
