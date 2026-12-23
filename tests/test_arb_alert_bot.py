@@ -139,8 +139,9 @@ class DexSearchTests(unittest.TestCase):
              mock.patch.object(bot.requests, "get", side_effect=request):
             symbols = bot.load_geckoterminal_discovery(state)
         self.assertEqual(symbols, {"GECKO"})
-        self.assertEqual(limiter.wait.call_count, 2)
+        self.assertEqual(limiter.wait.call_count, 3)
         self.assertEqual(state["geckoterminal_discovery"]["next_page"], 2)
+        self.assertEqual(state["geckoterminal_discovery"]["next_chain"], "base")
 
 
 class DexQueryDiagnosticsTests(unittest.TestCase):
