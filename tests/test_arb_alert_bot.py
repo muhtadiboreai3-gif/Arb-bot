@@ -763,3 +763,60 @@ class ZRunnerMergeTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CexCexArbitrageTests(unittest.TestCase):
+    def setUp(self):
+        self.books = {
+            "alpha": {"COIN": (10.0, 10.1, 100000, True, "COIN/USDT")},
+            "beta": {"COIN": (10.5, 10.6, 100000, True, "COIN/USDT")},
+        }
+
+    def test_candidates_find_spread_after_fees(self):
+        with mock.patch.multiple(bot, CEX_CEX_ENABLED=True, CEX_CEX_MIN_NET_PCT=0.1,
+                                 TRADE_SIZE=10, EXTRA_COST=0,
+                                 FEES={"alpha": 0.1, "beta": 0.1}):
+            rows = bot.cex_cex_candidates(self.books)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["buy_exchange"], "alpha")
+        self.assertEqual(rows[0]["sell_exchange"], "beta")
+
+    def test_candidates_do_not_compare_different_quote_currencies(self):
+        books = {
+            "alpha": {"COIN": (10.0, 10.1, 100000, True, "COIN/USDT")},
+            "beta": {"COIN": (10.5, 10.6, 100000, True, "COIN/USDC")},
+        }
+        with mock.patch.multiple(bot, CEX_CEX_ENABLED=True, CEX_CEX_MIN_NET_PCT=0,
+                                 TRADE_SIZE=10, EXTRA_COST=0):
+            self.assertEqual(bot.cex_cex_candidates(books), [])
+
+    def test_confirmation_uses_both_orderbooks_and_fees(self):
+        candidate = {"buy_exchange": "alpha", "sell_exchange": "beta"}
+        with mock.patch.multiple(bot, TRADE_SIZE=10, EXTRA_COST=0, MAX_SPREAD=30,
+                                 FEES={"alpha": 0.1, "beta": 0.1}):
+            net = bot.cex_cex_confirmed_net(candidate, (9.9, 10.0), 10.6)
+        self.assertIsNotNone(net)
+        self.assertGreater(net, 4.0)
+
+    def test_confirmation_rejects_missing_orderbook(self):
+        candidate = {"buy_exchange": "alpha", "sell_exchange": "beta"}
+        with mock.patch.multiple(bot, TRADE_SIZE=10, EXTRA_COST=0, MAX_SPREAD=30):
+            self.assertIsNone(bot.cex_cex_confirmed_net(candidate, None, 10.6))
+
+    def test_alert_discloses_unconfirmed_transfers_and_read_only_mode(self):
+        message = bot.format_cex_cex_alert({
+            "symbol": "COIN", "quote": "USDT", "buy_exchange": "alpha",
+            "sell_exchange": "beta", "buy_pair": "COIN/USDT", "sell_pair": "COIN/USDT",
+        }, 1.25)
+        self.assertIn("NOT confirmed", message)
+        self.assertIn("no trade was placed", message)
+
+
+    def test_candidates_respect_stablecoin_blocklist(self):
+        books = {
+            "alpha": {"USDC": (0.99, 1.0, 100000, True, "USDC/USDT")},
+            "beta": {"USDC": (1.1, 1.11, 100000, True, "USDC/USDT")},
+        }
+        with mock.patch.multiple(bot, CEX_CEX_ENABLED=True, CEX_CEX_MIN_NET_PCT=0,
+                                 TRADE_SIZE=10, EXTRA_COST=0, BLOCKLIST={"USDC"}):
+            self.assertEqual(bot.cex_cex_candidates(books), [])

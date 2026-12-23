@@ -96,6 +96,9 @@ SKIP_AMBIGUOUS = env("SKIP_AMBIGUOUS", "1") == "1"
 AMBIG_MIN_LIQ = envf("AMBIG_MIN_LIQ_USD", 5000)
 MAX_SYMBOLS = max(0, int(envf("MAX_SYMBOLS", 0)))  # 0 means rotate through all detected symbols.
 MAX_ALERTS = max(1, int(envf("MAX_ALERTS", 15)))
+CEX_CEX_ENABLED = env("CEX_CEX_ENABLED", "1") == "1"
+CEX_CEX_MIN_NET_PCT = max(0.0, envf("CEX_CEX_MIN_NET_PCT", 0.5))
+CEX_CEX_MAX_PAIRS = max(1, min(250, int(envf("CEX_CEX_MAX_PAIRS", 60))))
 MAX_MARKETS_PER_EXCHANGE = max(1, int(envf("MAX_MARKETS_PER_EXCHANGE", 2500)))
 ORDERBOOK_DEPTH = max(1, min(500, int(envf("ORDERBOOK_DEPTH", 100))))
 BUDGET_MIN, COOLDOWN_MIN = max(1, envf("RUN_BUDGET_MIN", 4)), envf("COOLDOWN_MIN", 60)
@@ -636,6 +639,83 @@ def load_currencies(exchange_id: str, exchange) -> dict:
             if isinstance(response, dict) and response: currencies = response
         except Exception as exc: print(f"{exchange_id} funding metadata unavailable ({type(exc).__name__})", file=sys.stderr)
     return currencies if isinstance(currencies, dict) else {}
+
+
+def _pair_quote_currency(pair: str) -> str:
+    parts = str(pair or "").upper().split("/")
+    return parts[-1].split(":")[0] if len(parts) >= 2 else ""
+
+
+def cex_cex_candidates(books: dict[str, dict], limit: int | None = None) -> list[dict]:
+    """Build read-only cross-CEX candidates from comparable spot ticker quotes."""
+    if not CEX_CEX_ENABLED or TRADE_SIZE <= 0:
+        return []
+    by_asset: dict[str, list[tuple[str, tuple]]] = {}
+    for exchange_id, markets in books.items():
+        for symbol, row in markets.items():
+            if not isinstance(row, (tuple, list)) or len(row) < 5:
+                continue
+            bid, ask, _, _, pair = row[:5]
+            quote = _pair_quote_currency(pair)
+            if not quote or num(bid) <= 0 or num(ask) < num(bid):
+                continue
+            by_asset.setdefault(str(symbol).upper(), []).append((exchange_id, row))
+    candidates = []
+    for symbol, venues in by_asset.items():
+        base_symbol, _ = split_multiplier(symbol)
+        if symbol in BLOCKLIST or base_symbol in BLOCKLIST:
+            continue
+        for buy_exchange, buy_row in venues:
+            buy_ask, buy_pair = num(buy_row[1]), str(buy_row[4])
+            buy_quote = _pair_quote_currency(buy_pair)
+            if buy_ask <= 0:
+                continue
+            for sell_exchange, sell_row in venues:
+                if sell_exchange == buy_exchange:
+                    continue
+                sell_bid, sell_pair = num(sell_row[0]), str(sell_row[4])
+                if sell_bid <= 0 or _pair_quote_currency(sell_pair) != buy_quote:
+                    continue
+                net = (sell_bid * (1 - cex_fee_pct(sell_exchange) / 100)
+                       / (buy_ask * (1 + cex_fee_pct(buy_exchange) / 100)) - 1) * 100
+                net -= EXTRA_COST / TRADE_SIZE * 100
+                if net < CEX_CEX_MIN_NET_PCT:
+                    continue
+                candidates.append({
+                    "symbol": symbol, "quote": buy_quote,
+                    "buy_exchange": buy_exchange, "sell_exchange": sell_exchange,
+                    "buy_pair": buy_pair, "sell_pair": sell_pair,
+                    "ticker_net_pct": net,
+                })
+    candidates.sort(key=lambda row: row["ticker_net_pct"], reverse=True)
+    return candidates[:max(1, limit or CEX_CEX_MAX_PAIRS)]
+
+
+def cex_cex_confirmed_net(candidate: dict, buy_depth: tuple | None,
+                          sell_bid_vwap: float | None) -> float | None:
+    """Calculate net return after selling the exact base quantity bought."""
+    if not buy_depth or sell_bid_vwap is None:
+        return None
+    buy_ask, sell_bid = num(buy_depth[1]), num(sell_bid_vwap)
+    if buy_ask <= 0 or sell_bid <= 0:
+        return None
+    if MAX_SPREAD > 0 and (sell_bid / buy_ask - 1) * 100 > MAX_SPREAD:
+        return None
+    buy_fee = cex_fee_pct(candidate["buy_exchange"]) / 100
+    sell_fee = cex_fee_pct(candidate["sell_exchange"]) / 100
+    return (sell_bid * (1 - sell_fee) / (buy_ask * (1 + buy_fee)) - 1) * 100 - EXTRA_COST / TRADE_SIZE * 100
+
+
+def format_cex_cex_alert(candidate: dict, net_pct: float) -> str:
+    return (
+        f"🔎 CEX–CEX arbitrage watch | {candidate['symbol']}\n"
+        f"Buy: {candidate['buy_exchange']} ({candidate['buy_pair']})\n"
+        f"Sell: {candidate['sell_exchange']} ({candidate['sell_pair']})\n"
+        f"Size checked: {TRADE_SIZE:.2f} {candidate['quote']} | Estimated net after configured fees/costs: {net_pct:.2f}%\n"
+        "Order-book VWAP checked for the full quote size. "
+        "Transfers, balances, and deposit/withdraw status are NOT confirmed. "
+        "Read-only alert; no trade was placed."
+    )
 
 
 def cex_fee_pct(exchange: str) -> float:
@@ -1534,6 +1614,14 @@ def main() -> None:
                 _,_,_,exact,pair=quote
                 pool_routes.append((symbol,chain,pool,pool["risky"],price,threshold,ex,pair,exact))
                 orderbook_requests.setdefault(ex,set()).add(pair)
+    cex_routes=cex_cex_candidates(books)
+    for route in cex_routes:
+        orderbook_requests.setdefault(route["buy_exchange"],set()).add(route["buy_pair"])
+        orderbook_requests.setdefault(route["sell_exchange"],set()).add(route["sell_pair"])
+    print("cex_cex_pre_screen:",json.dumps({
+        "candidates":len(cex_routes),"enabled":CEX_CEX_ENABLED,
+        "minimum_ticker_net_pct":CEX_CEX_MIN_NET_PCT,
+    },sort_keys=True),flush=True)
     stage_timings["post_dex_pool_planning_seconds"]=round(time.monotonic()-plan_started,3)
     print("post_dex_pool_plan:",json.dumps({
         "pool_routes":len(pool_routes),
@@ -1572,6 +1660,29 @@ def main() -> None:
             network=verify_network(ex,currencies.get(ex,{}),symbol,chain,direction,pool["addr"],ask)
             if network is None:diag["network_rejected"]+=1;continue
             candidates.append((preliminary,symbol,ex,chain,direction,bid,ask,exact,price,pool,risky,network,exchanges[ex],pair))
+    cex_confirmed=[]
+    for route in cex_routes:
+        key=f"cex-cex:{route['symbol']}:{route['buy_exchange']}:{route['sell_exchange']}"
+        if now-cool.get(key,0)<COOLDOWN_MIN*60:
+            continue
+        buy_depth=depth_cache.get((route["buy_exchange"],route["buy_pair"]))
+        sell_depth=depth_cache.get((route["sell_exchange"],route["sell_pair"]))
+        if not buy_depth or not sell_depth or num(buy_depth[1]) <= 0:
+            continue
+        # Sell the exact base quantity acquired with TRADE_SIZE quote currency.
+        base_amount=TRADE_SIZE/num(buy_depth[1])
+        sell_bid_vwap=orderbook_sell_vwap(
+            exchanges[route["sell_exchange"]],route["sell_pair"],base_amount
+        )
+        net=cex_cex_confirmed_net(route,buy_depth,sell_bid_vwap)
+        if net is None or net < CEX_CEX_MIN_NET_PCT:
+            continue
+        cex_confirmed.append({"cool_key":key,"message":format_cex_cex_alert(route,net),"net_pct":net})
+        if len(cex_confirmed)>=MAX_ALERTS:
+            break
+    print("cex_cex_confirmation:",json.dumps({
+        "pre_screened":len(cex_routes),"confirmed":len(cex_confirmed),
+    },sort_keys=True),flush=True)
     diag["candidates"]=len(candidates)
     stage_timings["candidate_evaluation_seconds"]=round(time.monotonic()-candidate_started,3)
     print("candidate_screen_complete:",json.dumps({
@@ -1597,14 +1708,16 @@ def main() -> None:
         if row[1] not in by_coin or row[0]>by_coin[row[1]][0]:by_coin[row[1]]=row
     final=sorted(by_coin.values(),key=lambda row:-row[0])[:MAX_ALERTS]
     sent=0; alert_started=time.monotonic()
-    if final:
-        alerts=[format_alert(row) for row in final]
+    if final or cex_confirmed:
+        alerts=[format_alert(row) for row in final] + [row["message"] for row in cex_confirmed]
         if send_alerts(alerts):
             for row in final:state["cool"][row[1]]=now
+            for row in cex_confirmed:state["cool"][row["cool_key"]]=now
             sent=len(alerts)
     else:print("no verified high-net opportunities")
     stage_timings["alert_delivery_seconds"]=round(time.monotonic()-alert_started,3)
-    diag["alerts_selected"]=len(final); diag["alerts_sent"]=sent
+    diag["cex_cex_candidates"]=len(cex_routes); diag["cex_cex_confirmed"]=len(cex_confirmed)
+    diag["alerts_selected"]=len(final)+len(cex_confirmed); diag["alerts_sent"]=sent
     state["cool"]={k:v for k,v in state["cool"].items() if now-num(v)<86400}
     state["nodex"]={k:v for k,v in state["nodex"].items() if now-num(v)<NEG_CACHE_H*3600}
     state_started=time.monotonic(); save_state(state)
@@ -1612,6 +1725,6 @@ def main() -> None:
     stage_timings["total_elapsed_seconds"]=round(time.monotonic()-run_started,3)
     diag["stage_timings_seconds"]=stage_timings
     print("scan_diagnostics:",json.dumps(diag,ensure_ascii=False,sort_keys=True))
-    print(f"done: {sent} verified route alerts")
+    print(f"done: {sent} alerts sent")
 
 if __name__=="__main__":main()
