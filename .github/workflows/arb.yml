@@ -68,18 +68,18 @@ jobs:
           GAS_ETHEREUM_MULT: ${{ vars.GAS_ETHEREUM_MULT }}
           MIN_NET_PCT: ${{ vars.MIN_NET_PCT }}
           MAX_SPREAD_PCT: ${{ vars.MAX_SPREAD_PCT }}
-          MIN_LIQUIDITY_USD: ${{ vars.MIN_LIQUIDITY_USD || '10000' }}
-          MIN_DEX_VOLUME_24H: ${{ vars.MIN_DEX_VOLUME_24H || '25000' }}
-          MIN_CEX_VOLUME_24H: ${{ vars.MIN_CEX_VOLUME_24H || '25000' }}
-          MIN_TXNS_24H: ${{ vars.MIN_TXNS_24H || '30' }}
-          MIN_AGE_HOURS: ${{ vars.MIN_AGE_HOURS }}
+          MIN_LIQUIDITY_USD: ${{ vars.MIN_LIQUIDITY_USD || '0' }}
+          MIN_DEX_VOLUME_24H: ${{ vars.MIN_DEX_VOLUME_24H || '0' }}
+          MIN_CEX_VOLUME_24H: ${{ vars.MIN_CEX_VOLUME_24H || '0' }}
+          MIN_TXNS_24H: ${{ vars.MIN_TXNS_24H || '0' }}
+          MIN_AGE_HOURS: ${{ vars.MIN_AGE_HOURS || '0' }}
           BLOCKLIST: ${{ vars.BLOCKLIST }}
           MEME_MODE: "1"
-          MEME_MIN_LIQ_USD: ${{ vars.MEME_MIN_LIQ_USD || '20000' }}
-          MEME_MIN_VOL_USD: ${{ vars.MEME_MIN_VOL_USD || '50000' }}
+          MEME_MIN_LIQ_USD: ${{ vars.MEME_MIN_LIQ_USD || '0' }}
+          MEME_MIN_VOL_USD: ${{ vars.MEME_MIN_VOL_USD || '0' }}
           MEME_MIN_NET_PCT: "8"
-          MEME_MIN_AGE_H: "72"
-          MEME_MIN_TXNS: ${{ vars.MEME_MIN_TXNS || '100' }}
+          MEME_MIN_AGE_H: "0"
+          MEME_MIN_TXNS: ${{ vars.MEME_MIN_TXNS || '0' }}
           MEME_EXTRA_SLIPPAGE_PCT: "2"
           WALLET_CONFIRM: "1"
           REQUIRE_CONFIRMED_NETWORK: "0"
