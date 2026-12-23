@@ -794,14 +794,14 @@ class CexCexArbitrageTests(unittest.TestCase):
         candidate = {"buy_exchange": "alpha", "sell_exchange": "beta"}
         with mock.patch.multiple(bot, TRADE_SIZE=10, EXTRA_COST=0, MAX_SPREAD=30,
                                  FEES={"alpha": 0.1, "beta": 0.1}):
-            net = bot.cex_cex_confirmed_net(candidate, (9.9, 10.0), (10.5, 10.6))
+            net = bot.cex_cex_confirmed_net(candidate, (9.9, 10.0), 10.6)
         self.assertIsNotNone(net)
         self.assertGreater(net, 4.0)
 
     def test_confirmation_rejects_missing_orderbook(self):
         candidate = {"buy_exchange": "alpha", "sell_exchange": "beta"}
         with mock.patch.multiple(bot, TRADE_SIZE=10, EXTRA_COST=0, MAX_SPREAD=30):
-            self.assertIsNone(bot.cex_cex_confirmed_net(candidate, None, (10.5, 10.6)))
+            self.assertIsNone(bot.cex_cex_confirmed_net(candidate, None, 10.6))
 
     def test_alert_discloses_unconfirmed_transfers_and_read_only_mode(self):
         message = bot.format_cex_cex_alert({
