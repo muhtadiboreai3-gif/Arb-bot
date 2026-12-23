@@ -118,6 +118,7 @@ DEXS_DISCOVERY_FEEDS = (
     "https://api.dexscreener.com/token-boosts/latest/v1",
     "https://api.dexscreener.com/token-boosts/top/v1",
     "https://api.dexscreener.com/community-takeovers/latest/v1",
+    "https://api.dexscreener.com/ads/latest/v1",
 )
 DEXS_DISCOVERY_CACHE_TTL = max(300, envf("DEXS_DISCOVERY_CACHE_TTL_SECONDS", 900))
 GECKOTERMINAL_BASE = "https://api.geckoterminal.com/api/v2"
@@ -162,7 +163,7 @@ class Limiter:
 
 LIMITER_DEX, LIMITER_CG, LIMITER_KYBER, LIMITER_JUPITER = Limiter(4.5), Limiter(.4), Limiter(2.5), Limiter(.45)
 LIMITER_DEX_DISCOVERY = Limiter(.8)
-LIMITER_GECKOTERMINAL = Limiter(.12)
+LIMITER_GECKOTERMINAL = Limiter(6.1)
 LIMITER_BIRDEYE = Limiter(1.05)
 LIMITER_ARBITRAGESCANNER = Limiter(1.05)
 LIMITER_COINCARP = Limiter(1.0)
@@ -1454,7 +1455,17 @@ def load_geckoterminal_discovery(state: dict) -> set[str]:
     page = max(1, min(10, int(num(cache.get("next_page")) or 1)))
     symbols: set[str] = set()
     included_count = 0
-    for endpoint in ("networks/trending_pools", "networks/new_pools"):
+    supported = [chain for chain in CHAINS if chain in set(GECKOTERMINAL_NETWORKS.values())]
+    previous_chain = str(cache.get("next_chain") or "")
+    if previous_chain in supported:
+        network_chain = supported[(supported.index(previous_chain) + 1) % len(supported)]
+    else:
+        network_chain = supported[0] if supported else ""
+    gecko_network_id = next((key for key, value in GECKOTERMINAL_NETWORKS.items() if value == network_chain), "")
+    endpoints = ["networks/trending_pools", "networks/new_pools"]
+    if gecko_network_id:
+        endpoints.append(f"networks/{gecko_network_id}/new_pools")
+    for endpoint in endpoints:
         try:
             LIMITER_GECKOTERMINAL.wait()
             response = requests.get(
@@ -1486,6 +1497,7 @@ def load_geckoterminal_discovery(state: dict) -> set[str]:
         state["geckoterminal_discovery"] = {
             "fetched_at": now, "symbols": sorted(symbols),
             "next_page": 1 if page >= 10 else page + 1,
+            "next_chain": network_chain,
             "included_tokens": included_count,
         }
     elif cache.get("symbols"):
@@ -1495,10 +1507,11 @@ def load_geckoterminal_discovery(state: dict) -> set[str]:
         state["geckoterminal_discovery"] = {
             "fetched_at": now, "symbols": [],
             "next_page": 1 if page >= 10 else page + 1,
+            "next_chain": network_chain,
             "included_tokens": 0,
         }
     print("GeckoTerminal discovery:", json.dumps({
-        "page": page, "included_tokens": included_count, "symbols": len(symbols),
+        "page": page, "chain": network_chain, "included_tokens": included_count, "symbols": len(symbols),
     }, sort_keys=True), flush=True)
     return symbols
 
