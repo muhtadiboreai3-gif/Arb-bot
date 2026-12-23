@@ -8,6 +8,7 @@ Telegram alerts include the coin ticker and verified buy/sell venues.
 """
 from __future__ import annotations
 import base64, hashlib, hmac, json, os, re, sys, time, threading
+
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from decimal import Decimal
 from html.parser import HTMLParser
@@ -888,6 +889,79 @@ def contract_is_verified(chain: str, address: str, symbol: str) -> bool:
     return symbol.upper() in symbols and len(symbols) == 1
 
 
+# -------------------- BingX listing and delisting announcements --------------------
+BINGX_ANNOUNCEMENT_TYPES = ("SpotListing", "InnovationListing", "Delisting")
+BINGX_ANNOUNCEMENT_URL = f"{BINGX}/openApi/content/v1/announcement"
+
+
+def _announcement_symbol_candidates(text: str) -> list[str]:
+    """Extract conservative ticker candidates from official announcement text."""
+    values = []
+    for match in re.findall(r"\\(([A-Za-z0-9]{2,20})\\)", str(text or "")):
+        symbol = _coincarp_symbol(match)
+        if symbol and symbol not in BLOCKLIST and symbol not in values:
+            values.append(symbol)
+    return values
+
+
+def fetch_bingx_announcements(state: dict) -> tuple[list[str], list[str]]:
+    """Fetch public BingX spot listing/delisting notices; never calls trading APIs."""
+    seen = state.get("bingx_announcement_seen")
+    first_run = not isinstance(seen, list)
+    known = {str(value) for value in seen} if isinstance(seen, list) else set()
+    observed = set(known)
+    alerts: list[str] = []
+    listing_symbols: list[str] = []
+    headers = {"User-Agent": "arb-alert/5.0", "X-SOURCE-KEY": "BX-AI-SKILL"}
+    for category in BINGX_ANNOUNCEMENT_TYPES:
+        try:
+            LIMITER_COINCARP.wait()
+            response = requests.get(
+                BINGX_ANNOUNCEMENT_URL,
+                params={"contentType": category, "language": "en-us", "page": 1, "pageSize": 10},
+                headers=headers, timeout=20,
+            )
+            response.raise_for_status()
+            body = response.json()
+            if not isinstance(body, dict) or num(body.get("code")) != 0:
+                raise ValueError("BingX announcement API returned an invalid response")
+            data = body.get("data") or {}
+            rows = data.get("list") if isinstance(data, dict) else []
+            for row in rows or []:
+                if not isinstance(row, dict):
+                    continue
+                title = str(row.get("title") or "").strip()
+                content = str(row.get("content") or "").strip()
+                url = str(row.get("url") or "").strip()
+                published = str(row.get("releaseTime") or row.get("time") or "").strip()
+                key = url or f"{category}:{title}:{published}"
+                if not title or not key:
+                    continue
+                observed.add(key)
+                if category in {"SpotListing", "InnovationListing"}:
+                    for symbol in _announcement_symbol_candidates(title + " " + content):
+                        if symbol not in listing_symbols:
+                            listing_symbols.append(symbol)
+                if not first_run and key not in known:
+                    label = "إدراج عملة جديدة على BingX" if category in {"SpotListing", "InnovationListing"} else "إعلان شطب/إيقاف عملة على BingX"
+                    message = f"📢 {label}\\n{title}"
+                    if published:
+                        message += f"\\n🕒 تاريخ الإعلان: {published}"
+                    if url:
+                        message += f"\\n🔗 {url}"
+                    message += "\\n⚠️ هذا إشعار رسمي بالمعلومة المنشورة فقط؛ تحقق من الزوج وموعد بدء/إيقاف التداول قبل أي قرار."
+                    alerts.append(message)
+        except Exception as exc:
+            print(f"BingX {category} announcements unavailable ({type(exc).__name__})", file=sys.stderr)
+    state["bingx_announcement_seen"] = list(observed)[-500:]
+    print("bingx_announcement_diagnostics:", json.dumps({
+        "first_run_baseline": first_run, "tracked_categories": list(BINGX_ANNOUNCEMENT_TYPES),
+        "known_items": len(observed), "new_alerts": len(alerts),
+        "listing_symbols": len(listing_symbols),
+    }, ensure_ascii=False, sort_keys=True), flush=True)
+    return alerts, listing_symbols
+
+
 # -------------------- CoinCarp supplemental discovery --------------------
 COINCARP_TABLES = {"biggestGainers", "biggestLosers", "coinlistTable"}
 COINCARP_HEADERS = {
@@ -1366,7 +1440,17 @@ def format_alert(row: tuple) -> str:
     dex_name="Jupiter" if CHAIN_CONFIG.get(chain,{}).get("solana") else "KyberSwap"
     dex=f"{dex_name} ({CHAIN_CONFIG.get(chain,{}).get('name',chain)})"
     buy,sell=(dex,cex) if direction=="dex2cex" else (cex,dex)
-    return f"{symbol} | شراء من: {buy} | بيع إلى: {sell}"
+    message = f"{symbol} | شراء من: {buy} | بيع إلى: {sell}"
+    if len(row) > 9 and isinstance(row[9], dict):
+        pool = row[9]
+        liquidity, volume_24h, transactions = num(pool.get("liq")), num(pool.get("vol")), num(pool.get("txn"))
+        level = "ضعيفة جداً" if liquidity < 1000 else "ضعيفة" if liquidity < 10000 else "محدودة" if liquidity < 50000 else "أفضل"
+        message += (
+            f"\\n💧 سيولة مجمع DEX: {liquidity:,.0f}$ ({level})"
+            f"\\n📊 حجم تداول 24 ساعة: {volume_24h:,.0f}$ | عدد العمليات: {transactions:,.0f}"
+            "\\n⚠️ السيولة المنخفضة قد تسبب انزلاقاً سعرياً وصعوبة في تنفيذ الكمية."
+        )
+    return message
 
 
 def _utf16_units(text: str) -> int:
@@ -1553,7 +1637,9 @@ def main() -> None:
     if ccxt is None: print("ccxt missing: pip install ccxt",file=sys.stderr); sys.exit(1)
     run_started=time.monotonic()
     state=load_state(); state.setdefault("cool",{}); state.setdefault("nodex",{})
-    now=time.time(); cex_started=time.monotonic()
+    now=time.time()
+    bingx_announcement_alerts, bingx_listing_symbols = fetch_bingx_announcements(state)
+    cex_started=time.monotonic()
     books,exchanges,currencies=fetch_exchange_batch(EXCHANGES)
     cex_elapsed=time.monotonic()-cex_started
     print("cex_diagnostics:",json.dumps(CEX_DIAGNOSTICS,ensure_ascii=False,sort_keys=True))
@@ -1576,7 +1662,10 @@ def main() -> None:
     identity_elapsed=time.monotonic()-identity_started
     # Prioritize CoinCarp-discovered assets that have a current CEX market; the
     # existing CEX market universe remains authoritative for executable routes.
-    dex_symbols=list(dict.fromkeys(sorted(coincarp_symbols & cex_symbols) + [split_multiplier(s)[0] for s in symbols]))
+    # Newly announced BingX spot listings receive first DEX lookup priority
+    # once the symbol is visible in an active CEX spot market.
+    bingx_priority = [symbol for symbol in bingx_listing_symbols if symbol in cex_symbols]
+    dex_symbols=list(dict.fromkeys(bingx_priority + sorted(coincarp_symbols & cex_symbols) + [split_multiplier(s)[0] for s in symbols]))
     total_dex_symbols=len(dex_symbols)
     # Alerts already require CoinGecko contract identity. Do not spend limited
     # DEX API requests on symbols that cannot pass the mandatory identity test.
@@ -1718,16 +1807,19 @@ def main() -> None:
         if row[1] not in by_coin or row[0]>by_coin[row[1]][0]:by_coin[row[1]]=row
     final=sorted(by_coin.values(),key=lambda row:-row[0])[:MAX_ALERTS]
     sent=0; alert_started=time.monotonic()
-    if final or cex_confirmed:
-        alerts=[format_alert(row) for row in final] + [row["message"] for row in cex_confirmed]
+    if final or cex_confirmed or bingx_announcement_alerts:
+        alerts=bingx_announcement_alerts + [format_alert(row) for row in final] + [row["message"] for row in cex_confirmed]
         if send_alerts(alerts):
             for row in final:state["cool"][row[1]]=now
             for row in cex_confirmed:state["cool"][row["cool_key"]]=now
             sent=len(alerts)
-    else:print("no verified high-net opportunities")
+    else:print("no new BingX listing/delisting notices or verified high-net opportunities")
     stage_timings["alert_delivery_seconds"]=round(time.monotonic()-alert_started,3)
     diag["cex_cex_candidates"]=len(cex_routes); diag["cex_cex_confirmed"]=len(cex_confirmed)
-    diag["alerts_selected"]=len(final)+len(cex_confirmed); diag["alerts_sent"]=sent
+    diag["bingx_announcement_alerts"]=len(bingx_announcement_alerts)
+    diag["bingx_listing_priority_symbols"]=len(bingx_listing_symbols)
+    diag["low_liquidity_pools_seen"]=sum(1 for rows in found.values() for pool in rows.values() if num(pool.get("liq"))<10000)
+    diag["alerts_selected"]=len(final)+len(cex_confirmed)+len(bingx_announcement_alerts); diag["alerts_sent"]=sent
     state["cool"]={k:v for k,v in state["cool"].items() if now-num(v)<86400}
     state["nodex"]={k:v for k,v in state["nodex"].items() if now-num(v)<NEG_CACHE_H*3600}
     state_started=time.monotonic(); save_state(state)
