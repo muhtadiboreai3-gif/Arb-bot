@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Safe read-only overlay for arb_alert_bot.py.
 
-Adds contract-address fallback discovery and richer Telegram alerts. It deliberately
-leaves CEX deposit/withdraw availability checks disabled and uses the existing
-LBank V3 adapter without calling the retired LBank V2 network endpoint.
+Adds contract-address fallback discovery and richer Telegram alerts. Transfer
+availability is reported only when exchange metadata explicitly confirms the
+relevant direction. Uses the LBank V3 adapter, not the retired LBank V2 endpoint.
 """
 from __future__ import annotations
 
