@@ -20,6 +20,7 @@ from requests.adapters import HTTPAdapter
 from lbank_v3 import LBankV3
 from external_source_utils import parse_genesis_rows
 from goplus_security import apply_token_tax, parse_goplus_security
+from honeypot_is import parse_honeypot_result
 from advanced_scanners import triangular_ticker_leads
 from alert_intelligence import format_scan_diagnostic, select_triangular_alerts
 from sqlite_ledger import record_scan, record_opportunity, poll_commands
@@ -173,6 +174,10 @@ GOPLUS_ENABLED = env("GOPLUS_ENABLED", "1") == "1"
 GOPLUS_ACCESS_TOKEN = env("GOPLUS_ACCESS_TOKEN", "").strip()
 GOPLUS_MAX_TAX_PCT = max(0.0, min(100.0, envf("GOPLUS_MAX_TAX_PCT", 10.0)))
 GOPLUS_CACHE_TTL = max(60, envf("GOPLUS_CACHE_TTL_SECONDS", 3600))
+HONEYPOT_ENABLED = env("HONEYPOT_ENABLED", "1") == "1"
+HONEYPOT_API_KEY = env("HONEYPOT_API_KEY", "").strip()
+HONEYPOT_MAX_TAX_PCT = max(0.0, min(100.0, envf("HONEYPOT_MAX_TAX_PCT", 10.0)))
+HONEYPOT_CACHE_TTL = max(60, envf("HONEYPOT_CACHE_TTL_SECONDS", 1800))
 STATE_FILE = Path(env("STATE_FILE", "state.json"))
 SQLITE_LEDGER_PATH = env("SQLITE_LEDGER_PATH", "arb_ledger.sqlite3")
 TG_TOKEN, TG_CHAT = os.getenv("TELEGRAM_TOKEN", "").strip(), os.getenv("TELEGRAM_CHAT_ID", "").strip()
@@ -200,6 +205,7 @@ LIMITER_ARBITRAGESCANNER = Limiter(1.05)
 LIMITER_GENESIS = Limiter(1.0)
 LIMITER_GOPLUS = Limiter(0.5)
 GOPLUS_SECURITY_CACHE: dict[str, tuple[float, dict]] = {}
+HONEYPOT_SECURITY_CACHE: dict[tuple[str, int], tuple[float, dict]] = {}
 LIMITER_COINCARP = Limiter(1.0)
 
 CEX_DIAGNOSTICS: dict[str, dict] = {}
@@ -1867,6 +1873,41 @@ def get_goplus_security(chain: str, address: str) -> dict:
     return result
 
 
+# -------------------- Honeypot.is cross-check (read-only) --------------------
+HONEYPOT_CHAIN_IDS = {"ethereum": 1, "bsc": 56, "base": 8453}
+
+def get_honeypot_security(chain: str, address: str) -> dict:
+    """Independent buy/sell simulation check; inconclusive responses fail closed."""
+    chain_id = HONEYPOT_CHAIN_IDS.get(chain)
+    normalized = contract(address)
+    if not HONEYPOT_ENABLED or chain_id is None:
+        return {"known": True, "blocked": False, "skipped": True}
+    if not normalized:
+        return {"known": False, "blocked": True, "reason": "invalid_contract"}
+    key = (normalized.lower(), chain_id)
+    cached = HONEYPOT_SECURITY_CACHE.get(key)
+    now = time.time()
+    if cached and now - cached[0] < HONEYPOT_CACHE_TTL:
+        return cached[1]
+    result = {"known": False, "blocked": True, "reason": "provider_unavailable"}
+    try:
+        LIMITER_GOPLUS.wait()
+        headers = {"Accept": "application/json", "User-Agent": "arb-alert/5.0"}
+        if HONEYPOT_API_KEY:
+            headers["X-API-KEY"] = HONEYPOT_API_KEY
+        response = requests.get(
+            "https://api.honeypot.is/v2/IsHoneypot",
+            params={"address": normalized, "chainID": chain_id},
+            headers=headers, timeout=10,
+        )
+        response.raise_for_status()
+        result = parse_honeypot_result(response.json(), HONEYPOT_MAX_TAX_PCT)
+    except Exception as exc:
+        print(f"Honeypot.is check unavailable ({type(exc).__name__})", file=sys.stderr)
+    HONEYPOT_SECURITY_CACHE[key] = (now, result)
+    return result
+
+
 # -------------------- Actual read-only route quote --------------------
 DECIMALS_CACHE: dict[tuple[str,str],int] = {}
 
@@ -2382,6 +2423,12 @@ def main() -> None:
             if direction=="cex2dex" and ask<=0:continue
             preliminary=estimate_net(direction,ex,bid,ask,price,pool["liq"],risky,gas_cost(chain))
             if preliminary<threshold or preliminary<=0:continue
+            if HONEYPOT_ENABLED and chain in HONEYPOT_CHAIN_IDS:
+                hp_security = get_honeypot_security(chain, pool["addr"])
+                if not hp_security.get("known") or hp_security.get("blocked"):
+                    diag["honeypot_rejected"] = diag.get("honeypot_rejected", 0) + 1
+                    continue
+                pool["honeypot_security"] = hp_security
             if chain == "bsc" and GOPLUS_ENABLED:
                 security = get_goplus_security(chain, pool["addr"])
                 if not security.get("known") or security.get("blocked"):
