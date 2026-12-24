@@ -236,9 +236,14 @@ def _worker(name: str, connect, symbols: list[str]) -> None:
 
 
 def main() -> None:
+    symbols_file = Path(os.getenv("ARB_WS_SYMBOLS_FILE", "state/ws_symbols.txt"))
+    # Give the scanner sidecar time to publish its first ranked market watchlist.
+    deadline = time.time() + 180
+    while not symbols_file.exists() and time.time() < deadline:
+        time.sleep(5)
     symbols = _symbols()
     if not symbols:
-        raise SystemExit("Set WS_SYMBOLS to a comma-separated list such as BTC/USDT,ETH/USDT")
+        raise SystemExit("Set WS_SYMBOLS or let the scanner publish state/ws_symbols.txt")
     for name, connector in (("binance", _binance), ("okx", _okx), ("bybit", _bybit)):
         threading.Thread(target=_worker, args=(name, connector, symbols),
                          name=f"ws-{name}", daemon=True).start()
