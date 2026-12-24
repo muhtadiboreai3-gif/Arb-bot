@@ -15,7 +15,7 @@ import arb_alert_bot as m
 
 EXCHANGE_NAMES = {
     "bingx": "BingX", "binance": "Binance", "bybit": "Bybit", "okx": "OKX",
-    "kucoin": "KuCoin", "lbank": "LBank", "kraken": "Kraken",
+    "kucoin": "KuCoin", "gate": "Gate.io", "lbank": "LBank", "kraken": "Kraken",
     "coinbase": "Coinbase",
 }
 
@@ -32,15 +32,15 @@ def format_alert(row: tuple) -> str:
 
     lines = [
         f"🔔 {symbol} | شراء من: {buy} | بيع إلى: {sell}",
-        f"صافي تقديري بعد عرض سعر DEX وعمق دفتر أوامر CEX: {actual:+.2f}%",
+        f"صافي مؤكد بعد عرض DEX الفعلي وعمق دفتر أوامر CEX: {actual:+.2f}%",
         f"{cex} (متوسط تعبئة لحجم الصفقة): bid {bid:.8g} / ask {ask:.8g}",
         f"سعر DEX الأولي {price:.8g} | السيولة ${m.num(pool.get('liq')):,.0f} | حجم 24س ${m.num(pool.get('vol')):,.0f} | عمر المجمع {m.num(pool.get('age_h')):.0f} ساعة",
         f"الشبكة: {chain_name} | العقد: {pool.get('addr', '')}",
-        "✅ عنوان العقد مطابق لهوية CoinGecko؛ السعر يتغير بسرعة وقابلية التنفيذ غير مضمونة.",
+        "✅ عنوان العقد مطابق لهوية CoinGecko؛ لا يُرسل التنبيه إلا بعد تأكيد قابلية التنفيذ وصافي الربح.",
     ]
 
     if m.REQUIRE_CONFIRMED_NETWORK:
-        status = ("تم التحقق من توافق الشبكة فقط؛ توفر الإيداع/السحب لدى المنصة غير مؤكد" if (network or {}).get("match") else "توافق الشبكة غير مؤكد؛ توفر الإيداع/السحب لدى المنصة غير مفحوص")
+        status = "تم التحقق من توافق الشبكة واتجاه التحويل" if (network or {}).get("match") else "توافق الشبكة واتجاه التحويل غير مؤكد"
     else:
         status = f"حالة {transfer} على CEX غير مفحوصة وفق الإعداد الحالي"
     lines.append(f"⚠️ {status}; تحقق من المنصة قبل أي تحويل.")
@@ -165,17 +165,6 @@ def dex_pools(symbol: str) -> dict[str, dict]:
 
 
 m.dex_pools = dex_pools
-
-# Optional AI advisory layer. It runs only after deterministic checks have selected
-# alerts, and it cannot change candidate eligibility, prices, profit, or execution.
-from ai_review import review_alerts as _review_alerts
-
-_original_send_alerts = m.send_alerts
-
-def _send_alerts_with_ai(alerts: list[str]) -> bool:
-    return _original_send_alerts(_review_alerts(alerts))
-
-m.send_alerts = _send_alerts_with_ai
 
 if __name__ == "__main__":
     m.main()

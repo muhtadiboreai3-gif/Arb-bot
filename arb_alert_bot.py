@@ -8,7 +8,6 @@ Telegram alerts include the coin ticker and verified buy/sell venues.
 """
 from __future__ import annotations
 import base64, hashlib, hmac, json, os, re, sys, time, threading
-
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from decimal import Decimal
 from html.parser import HTMLParser
@@ -18,16 +17,6 @@ from urllib.parse import urljoin, urlparse
 import requests
 from requests.adapters import HTTPAdapter
 from lbank_v3 import LBankV3
-from external_source_utils import parse_genesis_rows
-from goplus_security import apply_token_tax, parse_goplus_security
-from honeypot_is import parse_honeypot_result
-from tokensniffer_security import parse_tokensniffer_result
-from price_sanity import compare_reference_price
-from advanced_scanners import triangular_ticker_leads
-from alert_intelligence import format_scan_diagnostic, select_triangular_alerts
-from sqlite_ledger import record_scan, record_opportunity, record_paper_trade, poll_commands
-from announcement_monitor import fetch_official_announcements
-from openocean_quotes import parse_openocean_quote, supported_openocean_chain
 try:
     import ccxt
 except ImportError:
@@ -83,32 +72,15 @@ unknown_chains = [x for x in CHAINS if x not in CHAIN_CONFIG]
 if unknown_chains: print("chains missing CHAIN_CONFIG_JSON:", ",".join(unknown_chains), file=sys.stderr)
 CHAINS = [x for x in CHAINS if x in CHAIN_CONFIG]
 
-DISABLED_EXCHANGES = {"gate", "gateio", "gate.io"}
-def configured_exchanges(raw: str) -> list[str]:
-    """Parse exchange IDs while enforcing the explicit Gate.io exclusion."""
-    return list(dict.fromkeys(
-        exchange for exchange in (x.strip().lower() for x in raw.split(","))
-        if exchange and exchange not in DISABLED_EXCHANGES
-    ))
-
-def is_spot_market(market: Any, symbol: str = "") -> bool:
-    """Accept only explicitly spot-classified markets; never infer spot from an unknown type."""
-    if not isinstance(market, dict) or market.get("active") is False:
-        return False
-    if ":" in str(symbol or ""):
-        return False
-    market_type = str(market.get("type") or "").strip().lower()
-    # CCXT adapters are inconsistent: some set type='spot' but omit the boolean
-    # spot flag. Treat that explicit market type as sufficient, while honoring
-    # an explicit spot=False and rejecting all derivative/contract market types.
-    if market.get("spot") is False:
-        return False
-    if market_type in {"swap", "future", "option", "contract"}:
-        return False
-    return market.get("spot") is True or market_type == "spot"
-
-EXCHANGES = configured_exchanges(env("EXCHANGES", "bingx,binance,bybit,okx,kucoin,lbank,kraken,coinbase,bitget,mexc,htx"))
-
+# Gate is intentionally excluded. Filter aliases as a hard safety rule even if a
+# stale GitHub variable or local .env still contains it.
+_GATE_IDS = {"gate", "gateio", "gate.io"}
+_requested_exchanges = [x.strip().lower() for x in env(
+    "EXCHANGES", "bingx,binance,bybit,okx,kucoin,lbank,kraken,coinbase"
+).split(",") if x.strip()]
+EXCHANGES = [x for x in _requested_exchanges if x not in _GATE_IDS]
+if len(EXCHANGES) != len(_requested_exchanges):
+    print("Gate.io excluded by scanner policy", file=sys.stderr)
 QUOTES = {x.strip().upper() for x in env("QUOTE_CURRENCIES", "USDT").split(",") if x.strip()}
 TRADE_SIZE = envf("TRADE_SIZE", 10)
 DEFAULT_CEX_FEE = envf("DEFAULT_CEX_FEE_PCT", 0.1)
@@ -116,13 +88,15 @@ FEES = {x: envf(f"{x.upper()}_FEE_PCT", DEFAULT_CEX_FEE) for x in EXCHANGES}
 DEX_FEE, SLIPPAGE = envf("DEX_FEE_PCT", .25), envf("SLIPPAGE_PCT", .5)
 EXTRA_COST, ETH_GAS_MULT = envf("EXTRA_COST_USDT", .5), envf("GAS_ETHEREUM_MULT", 6)
 MIN_NET, MAX_SPREAD = envf("MIN_NET_PCT", 5), envf("MAX_SPREAD_PCT", 30)
-MIN_LIQ, MIN_VOL = envf("MIN_LIQUIDITY_USD", 0), envf("MIN_DEX_VOLUME_24H", 0)
-MIN_CEX_VOL, MIN_TXNS = envf("MIN_CEX_VOLUME_24H", 0), int(envf("MIN_TXNS_24H", 0))
+# Quality floors are configurable. Non-zero defaults reject thin/stale pools before
+# expensive route confirmation; final Kyber/Jupiter quotes and CEX depth remain mandatory.
+MIN_LIQ, MIN_VOL = envf("MIN_LIQUIDITY_USD", 10_000), envf("MIN_DEX_VOLUME_24H", 25_000)
+MIN_CEX_VOL, MIN_TXNS = envf("MIN_CEX_VOLUME_24H", 25_000), int(envf("MIN_TXNS_24H", 30))
 MIN_AGE_H = envf("MIN_AGE_HOURS", 24)
 MEME_MODE = env("MEME_MODE", "0") == "1"
-MEME_MIN_LIQ, MEME_MIN_VOL = envf("MEME_MIN_LIQ_USD", 0), envf("MEME_MIN_VOL_USD", 0)
+MEME_MIN_LIQ, MEME_MIN_VOL = envf("MEME_MIN_LIQ_USD", 20_000), envf("MEME_MIN_VOL_USD", 50_000)
 MEME_MIN_NET, MEME_MIN_AGE_H = envf("MEME_MIN_NET_PCT", 8), envf("MEME_MIN_AGE_H", 72)
-MEME_MIN_TXNS, MEME_SLIPPAGE = int(envf("MEME_MIN_TXNS", 0)), envf("MEME_EXTRA_SLIPPAGE_PCT", 2)
+MEME_MIN_TXNS, MEME_SLIPPAGE = int(envf("MEME_MIN_TXNS", 100)), envf("MEME_EXTRA_SLIPPAGE_PCT", 2)
 # Kyber route confirmation is separate from CEX deposit/withdraw network confirmation.
 WALLET_CONFIRM = env("WALLET_CONFIRM", "1") == "1"
 REQUIRE_CONFIRMED_NETWORK = env("REQUIRE_CONFIRMED_NETWORK", "0") == "1"
@@ -132,22 +106,13 @@ SKIP_AMBIGUOUS = env("SKIP_AMBIGUOUS", "1") == "1"
 AMBIG_MIN_LIQ = envf("AMBIG_MIN_LIQ_USD", 5000)
 MAX_SYMBOLS = max(0, int(envf("MAX_SYMBOLS", 0)))  # 0 means rotate through all detected symbols.
 MAX_ALERTS = max(1, int(envf("MAX_ALERTS", 15)))
-CEX_CEX_ENABLED = env("CEX_CEX_ENABLED", "1") == "1"
-CEX_CEX_MIN_NET_PCT = max(0.0, envf("CEX_CEX_MIN_NET_PCT", 0.5))
-CEX_CEX_MAX_PAIRS = max(1, min(250, int(envf("CEX_CEX_MAX_PAIRS", 60))))
-TRIANGULAR_ENABLED = env("TRIANGULAR_ENABLED", "1") == "1"
-TRIANGULAR_MIN_NET_PCT = envf("TRIANGULAR_MIN_NET_PCT", 0.2)
-TRIANGULAR_MAX_LEADS = max(1, min(500, int(envf("TRIANGULAR_MAX_LEADS", 100))))
-TRIANGULAR_ALERTS_ENABLED = env("TRIANGULAR_ALERTS_ENABLED", "1") == "1"
-TRIANGULAR_ALERT_COOLDOWN_MIN = max(1.0, envf("TRIANGULAR_ALERT_COOLDOWN_MIN", 30))
-TRIANGULAR_ALERT_MAX = max(1, min(10, int(envf("TRIANGULAR_ALERT_MAX", 5))))
-TELEGRAM_DIAGNOSTICS_ENABLED = env("TELEGRAM_DIAGNOSTICS_ENABLED", "1") == "1"
-TELEGRAM_DIAGNOSTICS_INTERVAL_MIN = max(5.0, envf("TELEGRAM_DIAGNOSTICS_INTERVAL_MIN", 60))
 MAX_MARKETS_PER_EXCHANGE = max(1, int(envf("MAX_MARKETS_PER_EXCHANGE", 2500)))
 ORDERBOOK_DEPTH = max(1, min(500, int(envf("ORDERBOOK_DEPTH", 100))))
 BUDGET_MIN, COOLDOWN_MIN = max(1, envf("RUN_BUDGET_MIN", 4)), envf("COOLDOWN_MIN", 60)
 NEG_CACHE_H, THREADS = envf("NO_DEX_CACHE_HOURS", 6), max(1, int(envf("THREADS", 6)))
 CEX_WORKERS = max(1, min(12, int(envf("CEX_WORKERS", max(1, min(12, len(EXCHANGES)))))))
+# Confirm routes concurrently across exchanges, but never share one CCXT client across threads.
+CONFIRM_WORKERS = max(1, min(8, int(envf("CONFIRM_WORKERS", min(CEX_WORKERS, 4)))))
 CCXT_POOL_SIZE = max(1, min(64, int(envf("CCXT_POOL_SIZE", 64))))
 CCXT_BINANCE_ROLLING_WINDOW = env("CCXT_BINANCE_ROLLING_WINDOW", "1") == "1"
 DIAG_EVERY_MIN = max(0.0, envf("DIAG_EVERY_MIN", 1))
@@ -156,20 +121,6 @@ BLOCKLIST = {x.strip().upper() for x in env("BLOCKLIST", "USDT,USDC,BUSD,DAI,TUS
 
 BINGX = "https://open-api.bingx.com"
 DEXS_SEARCH = "https://api.dexscreener.com/latest/dex/search"
-DEXS_DISCOVERY_FEEDS = (
-    "https://api.dexscreener.com/token-profiles/latest/v1",
-    "https://api.dexscreener.com/token-boosts/latest/v1",
-    "https://api.dexscreener.com/token-boosts/top/v1",
-    "https://api.dexscreener.com/community-takeovers/latest/v1",
-    "https://api.dexscreener.com/ads/latest/v1",
-)
-DEXS_DISCOVERY_CACHE_TTL = max(300, envf("DEXS_DISCOVERY_CACHE_TTL_SECONDS", 900))
-GECKOTERMINAL_BASE = "https://api.geckoterminal.com/api/v2"
-GECKOTERMINAL_CACHE_TTL = max(300, envf("GECKOTERMINAL_CACHE_TTL_SECONDS", 900))
-GECKOTERMINAL_NETWORKS = {"eth":"ethereum","bsc":"bsc","base":"base","polygon_pos":"polygon","arbitrum":"arbitrum","optimism":"optimism","avax":"avalanche","linea":"linea","solana":"solana"}
-BIRDEYE_BASE = "https://public-api.birdeye.so"
-BIRDEYE_CACHE_TTL = max(300, envf("BIRDEYE_CACHE_TTL_SECONDS", 1200))
-BIRDEYE_CHAIN_IDS = {"solana":"solana","base":"base","bsc":"bsc","ethereum":"ethereum","polygon":"polygon","arbitrum":"arbitrum","optimism":"optimism","avalanche":"avalanche"}
 COINCARP_ENABLED = env("COINCARP_DISCOVERY", "1") == "1"
 COINCARP_LIST_PAGES = (
     "https://www.coincarp.com/gainers-losers/",
@@ -177,38 +128,11 @@ COINCARP_LIST_PAGES = (
 )
 COINCARP_CACHE_TTL = max(300, envf("COINCARP_CACHE_TTL_SECONDS", 900))
 COINCARP_DETAIL_TTL = max(3600, envf("COINCARP_DETAIL_TTL_SECONDS", 86400))
-COINCARP_MAX_DETAIL_FETCHES = max(1, min(500, int(envf("COINCARP_MAX_DETAIL_FETCHES_PER_RUN", 90))))
-COINCARP_MAX_LIST_PAGES = max(1, min(50, int(envf("COINCARP_MAX_LIST_PAGES_PER_RUN", 20))))
 CG_BASE = env("COINGECKO_API_BASE", "https://api.coingecko.com/api/v3").rstrip("/")
 KYBER_BASE = env("KYBER_API_BASE", "https://aggregator-api.kyberswap.com").rstrip("/")
 JUPITER_BASE = env("JUPITER_API_BASE", "https://api.jup.ag/swap/v2").rstrip("/")
 JUPITER_KEY = env("JUPITER_API_KEY", "")
-OPENOCEAN_ENABLED = env("OPENOCEAN_ENABLED", "0") == "1"
-BIRDEYE_KEY = env("BIRDEYE_API_KEY", "").strip()
-ARBITRAGESCANNER_KEY = env("ARBITRAGESCANNER_API_KEY", "").strip()
-ARBITRAGESCANNER_BASE = "https://b2b.api.arbitragescanner.io/api/screener-v3/v1"
-ARBITRAGESCANNER_CACHE_TTL = max(60, envf("ARBITRAGESCANNER_CACHE_TTL_SECONDS", 900))
-GENESIS_API_KEY = env("GENESIS_API_KEY", "").strip()
-GENESIS_API_BASE = env("GENESIS_API_BASE", "https://api.genesisarbitrage.com/v1").rstrip("/")
-GENESIS_CACHE_TTL = max(60, envf("GENESIS_CACHE_TTL_SECONDS", 300))
-GENESIS_DEX_ENABLED = env("GENESIS_DEX_ENABLED", "1") == "1"
-GOPLUS_ENABLED = env("GOPLUS_ENABLED", "1") == "1"
-GOPLUS_ACCESS_TOKEN = env("GOPLUS_ACCESS_TOKEN", "").strip()
-GOPLUS_MAX_TAX_PCT = max(0.0, min(100.0, envf("GOPLUS_MAX_TAX_PCT", 10.0)))
-GOPLUS_CACHE_TTL = max(60, envf("GOPLUS_CACHE_TTL_SECONDS", 3600))
-HONEYPOT_ENABLED = env("HONEYPOT_ENABLED", "1") == "1"
-HONEYPOT_API_KEY = env("HONEYPOT_API_KEY", "").strip()
-HONEYPOT_MAX_TAX_PCT = max(0.0, min(100.0, envf("HONEYPOT_MAX_TAX_PCT", 10.0)))
-HONEYPOT_CACHE_TTL = max(60, envf("HONEYPOT_CACHE_TTL_SECONDS", 1800))
-TOKEN_SNIFFER_API_KEY = env("TOKEN_SNIFFER_API_KEY", "").strip()
-TOKEN_SNIFFER_MIN_SCORE = max(0, min(100, int(envf("TOKEN_SNIFFER_MIN_SCORE", 60))))
-TOKEN_SNIFFER_CACHE_TTL = max(300, envf("TOKEN_SNIFFER_CACHE_TTL_SECONDS", 3600))
-PRICE_SANITY_ENABLED = env("PRICE_SANITY_ENABLED", "1") == "1"
-PRICE_SANITY_MAX_DEVIATION_PCT = max(1.0, min(100.0, envf("PRICE_SANITY_MAX_DEVIATION_PCT", 20.0)))
-PRICE_SANITY_MAX_CHECKS = max(1, min(500, int(envf("PRICE_SANITY_MAX_CHECKS_PER_RUN", 60))))
 STATE_FILE = Path(env("STATE_FILE", "state.json"))
-SQLITE_LEDGER_PATH = env("SQLITE_LEDGER_PATH", "arb_ledger.sqlite3")
-PAPER_TRADING_ENABLED = env("PAPER_TRADING_ENABLED", "1") == "1"
 TG_TOKEN, TG_CHAT = os.getenv("TELEGRAM_TOKEN", "").strip(), os.getenv("TELEGRAM_CHAT_ID", "").strip()
 BINGX_KEY, BINGX_SECRET = os.getenv("BINGX_API_KEY", "").strip(), os.getenv("BINGX_API_SECRET", "").strip()
 CG_KEY, KYBER_KEY = os.getenv("COINGECKO_API_KEY", "").strip(), os.getenv("KYBER_API_KEY", "").strip()
@@ -227,21 +151,9 @@ class Limiter:
         if delay: time.sleep(delay)
 
 LIMITER_DEX, LIMITER_CG, LIMITER_KYBER, LIMITER_JUPITER = Limiter(4.5), Limiter(.4), Limiter(2.5), Limiter(.45)
-LIMITER_DEX_DISCOVERY = Limiter(.8)
-LIMITER_GECKOTERMINAL = Limiter(6.1)
-LIMITER_BIRDEYE = Limiter(1.05)
-LIMITER_ARBITRAGESCANNER = Limiter(1.05)
-LIMITER_GENESIS = Limiter(1.0)
-LIMITER_GOPLUS = Limiter(0.5)
-GOPLUS_SECURITY_CACHE: dict[str, tuple[float, dict]] = {}
-HONEYPOT_SECURITY_CACHE: dict[tuple[str, int], tuple[float, dict]] = {}
-TOKEN_SNIFFER_SECURITY_CACHE: dict[tuple[str, int], tuple[float, dict]] = {}
 LIMITER_COINCARP = Limiter(1.0)
 
 CEX_DIAGNOSTICS: dict[str, dict] = {}
-# Emit one detailed order-book error per exchange per scan to avoid log floods
-# while retaining the provider's useful rejection message for diagnosis.
-ORDERBOOK_ERROR_LOGGED: set[str] = set()
 COINCARP_ADDR: dict[str, dict[str, list[str]]] = {}
 EXCHANGE_REQUEST_NAMES: dict[str, str] = {}
 
@@ -331,7 +243,7 @@ NETWORKS = {
  "arbitrum": {"arbitrum","arbitrum one","arbitrum-one","arb"},
  "optimism": {"optimism","optimism mainnet","op","op mainnet"},
  "avalanche": {"avalanche","avalanche c-chain","avax c-chain","avaxc","avax"},
- "base": {"base","base mainnet"}, "linea": {"linea","linea mainnet"}, "solana": {"solana","sol","spl","solana network"},
+ "base": {"base","base mainnet"}, "linea": {"linea","linea mainnet"},
 }
 
 def net_to_chain(value: Any) -> str | None:
@@ -355,7 +267,7 @@ def cap(exchange: Any, method: str) -> bool:
 def exchange_id(requested: str) -> str:
     if ccxt is None: return requested
     known = set(getattr(ccxt, "exchanges", []))
-    aliases = {"coinbaseadvanced":"coinbase"}
+    aliases = {"gateio":"gate", "coinbaseadvanced":"coinbase"}
     if requested in known: return requested
     return aliases.get(requested, requested) if aliases.get(requested, requested) in known else requested
 
@@ -393,7 +305,8 @@ def create_exchange(requested: str):
 def spot_symbols(exchange: Any) -> list[str]:
     symbols = []
     for pair, market in (getattr(exchange, "markets", {}) or {}).items():
-        if not is_spot_market(market, pair): continue
+        if not isinstance(market, dict) or market.get("active") is False or market.get("spot") is False: continue
+        if market.get("type") not in (None, "spot") or ":" in str(pair): continue
         if str(market.get("quote") or "").upper() not in QUOTES: continue
         if market.get("base") and market.get("quote"): symbols.append(pair)
     return symbols
@@ -507,7 +420,7 @@ def fetch_exchange(requested: str):
         ticker = tickers.get(pair) or {}
         if not isinstance(ticker, dict): ticker = {}
         market = (getattr(exchange, "markets", {}) or {}).get(pair, {})
-        if not is_spot_market(market, pair): continue
+        if not market or market.get("spot") is False or market.get("type") not in (None, "spot"): continue
         if str(market.get("quote") or "").upper() not in QUOTES or ":" in str(pair): continue
         base = str(market.get("base") or ticker.get("base") or "").upper()
         bid, ask, last = num(ticker.get("bid")), num(ticker.get("ask")), num(ticker.get("last"))
@@ -563,32 +476,16 @@ def fetch_exchange_batch(requested_exchanges: list[str]) -> tuple[dict,dict,dict
     return books, exchanges, currencies
 
 
-def exchange_orderbook_limit(exchange: Any, requested: int) -> int:
-    """Return a provider-compatible order-book depth without reducing depth unnecessarily."""
-    if str(getattr(exchange, "id", "")).lower() == "htx":
-        supported = (5, 10, 20, 150)
-        return next((depth for depth in supported if depth >= requested), supported[-1])
-    return requested
-
-
 def orderbook_prices(exchange: Any, pair: str) -> tuple[float,float] | None:
     """Return fillable quote-size VWAP per side; an unavailable side is zero."""
     if not cap(exchange, "fetchOrderBook") or TRADE_SIZE <= 0: return None
     try:
         book = retry_exchange_call(
-            lambda: exchange.fetch_order_book(pair, limit=exchange_orderbook_limit(exchange, ORDERBOOK_DEPTH)),
+            lambda: exchange.fetch_order_book(pair, limit=ORDERBOOK_DEPTH),
             str(getattr(exchange, "id", "cex")), "order book",
         )
     except Exception as exc:
-        exchange_id = str(getattr(exchange, "id", "cex"))
-        if exchange_id not in ORDERBOOK_ERROR_LOGGED:
-            ORDERBOOK_ERROR_LOGGED.add(exchange_id)
-            detail = " ".join(str(exc).split())[:240]
-            print(
-                f"{exchange_id} order book unavailable "
-                f"({type(exc).__name__}; {detail or 'no provider detail'})",
-                file=sys.stderr,
-            )
+        print(f"{exchange.id} order book unavailable ({type(exc).__name__})", file=sys.stderr)
         return None
     def vwap(levels):
         remaining, base_filled = TRADE_SIZE, 0.0
@@ -612,7 +509,7 @@ def orderbook_sell_vwap(exchange: Any, pair: str, base_amount: float) -> float |
     if not cap(exchange, "fetchOrderBook") or base_amount <= 0: return None
     try:
         book = retry_exchange_call(
-            lambda: exchange.fetch_order_book(pair, limit=exchange_orderbook_limit(exchange, ORDERBOOK_DEPTH)),
+            lambda: exchange.fetch_order_book(pair, limit=ORDERBOOK_DEPTH),
             str(getattr(exchange, "id", "cex")), "sell order book",
         )
     except Exception as exc:
@@ -753,144 +650,10 @@ def load_currencies(exchange_id: str, exchange) -> dict:
     return currencies if isinstance(currencies, dict) else {}
 
 
-def _pair_quote_currency(pair: str) -> str:
-    parts = str(pair or "").upper().split("/")
-    return parts[-1].split(":")[0] if len(parts) >= 2 else ""
-
-
-def cex_cex_candidates(books: dict[str, dict], limit: int | None = None) -> list[dict]:
-    """Build read-only cross-CEX candidates from comparable spot ticker quotes."""
-    if not CEX_CEX_ENABLED or TRADE_SIZE <= 0:
-        return []
-    by_asset: dict[str, list[tuple[str, tuple]]] = {}
-    for exchange_id, markets in books.items():
-        for symbol, row in markets.items():
-            if not isinstance(row, (tuple, list)) or len(row) < 5:
-                continue
-            bid, ask, _, _, pair = row[:5]
-            quote = _pair_quote_currency(pair)
-            if not quote or num(bid) <= 0 or num(ask) < num(bid):
-                continue
-            by_asset.setdefault(str(symbol).upper(), []).append((exchange_id, row))
-    candidates = []
-    for symbol, venues in by_asset.items():
-        base_symbol, _ = split_multiplier(symbol)
-        if symbol in BLOCKLIST or base_symbol in BLOCKLIST:
-            continue
-        for buy_exchange, buy_row in venues:
-            buy_ask, buy_pair = num(buy_row[1]), str(buy_row[4])
-            buy_quote = _pair_quote_currency(buy_pair)
-            if buy_ask <= 0:
-                continue
-            for sell_exchange, sell_row in venues:
-                if sell_exchange == buy_exchange:
-                    continue
-                sell_bid, sell_pair = num(sell_row[0]), str(sell_row[4])
-                if sell_bid <= 0 or _pair_quote_currency(sell_pair) != buy_quote:
-                    continue
-                net = (sell_bid * (1 - cex_fee_pct(sell_exchange) / 100)
-                       / (buy_ask * (1 + cex_fee_pct(buy_exchange) / 100)) - 1) * 100
-                net -= EXTRA_COST / TRADE_SIZE * 100
-                if net < CEX_CEX_MIN_NET_PCT:
-                    continue
-                candidates.append({
-                    "symbol": symbol, "quote": buy_quote,
-                    "buy_exchange": buy_exchange, "sell_exchange": sell_exchange,
-                    "buy_pair": buy_pair, "sell_pair": sell_pair,
-                    "ticker_net_pct": net,
-                })
-    candidates.sort(key=lambda row: row["ticker_net_pct"], reverse=True)
-    return candidates[:max(1, limit or CEX_CEX_MAX_PAIRS)]
-
-
-def cex_cex_transfer_route(candidate: dict, currencies: dict, base_amount: float, sell_bid: float) -> dict | None:
-    """Require matching, explicitly open withdrawal/deposit networks and identical token contracts."""
-    symbol = str(candidate.get("symbol") or "").upper()
-    base_symbol, _ = split_multiplier(symbol)
-    def records(exchange_id: str) -> list[dict]:
-        if exchange_id == "bingx":
-            rowset = BINGX_NETWORKS.get(symbol) or BINGX_NETWORKS.get(base_symbol) or {}
-            return [dict(row) for row in rowset.values() if isinstance(row, dict)]
-        currency_map = currencies.get(exchange_id, {})
-        currency = next((value for key, value in currency_map.items()
-                         if str(key).upper() in {symbol, base_symbol}), None) if isinstance(currency_map, dict) else None
-        return cex_network_records(currency, base_symbol) if isinstance(currency, dict) else []
-    buy_rows = records(candidate.get("buy_exchange"))
-    sell_rows = records(candidate.get("sell_exchange"))
-    options = []
-    for buy in buy_rows:
-        if buy.get("wd") is not True or not buy.get("contract"):
-            continue
-        for sell in sell_rows:
-            if sell.get("chain") != buy.get("chain") or sell.get("dep") is not True:
-                continue
-            chain = str(buy.get("chain") or "")
-            if not sell.get("contract") or token_address(chain, sell.get("contract")) != token_address(chain, buy.get("contract")):
-                continue
-            minimum_withdraw = num(buy.get("min_withdraw"))
-            minimum_deposit = num(sell.get("min_deposit"))
-            if minimum_withdraw > 0 and base_amount < minimum_withdraw:
-                continue
-            if minimum_deposit > 0 and base_amount < minimum_deposit:
-                continue
-            if buy.get("fee_known") is not True:
-                continue
-            fee = num(buy.get("fee"))
-            fee_asset = str(buy.get("fee_asset") or base_symbol).upper()
-            if fee_asset in {symbol, base_symbol}:
-                fee_usd = fee * sell_bid
-            elif fee_asset in QUOTES:
-                fee_usd = fee
-            elif fee == 0:
-                fee_usd = 0.0
-            else:
-                continue
-            options.append({"chain":buy.get("chain"),"withdraw_fee":fee,"fee_asset":fee_asset,
-                            "fee_usd":fee_usd,"min_withdraw":minimum_withdraw,
-                            "min_deposit":minimum_deposit,"contract":token_address(str(buy.get("chain") or ""), buy.get("contract"))})
-    return min(options, key=lambda row: row["fee_usd"]) if options else None
-
-
-def cex_cex_confirmed_net(candidate: dict, buy_depth: tuple | None,
-                          sell_bid_vwap: float | None, transfer: dict | None = None) -> float | None:
-    """Calculate net return after depth, trading fees, and confirmed transfer fee."""
-    if not transfer or not buy_depth or sell_bid_vwap is None:
-        return None
-    buy_ask, sell_bid = num(buy_depth[1]), num(sell_bid_vwap)
-    if buy_ask <= 0 or sell_bid <= 0:
-        return None
-    if MAX_SPREAD > 0 and (sell_bid / buy_ask - 1) * 100 > MAX_SPREAD:
-        return None
-    buy_fee = cex_fee_pct(candidate["buy_exchange"]) / 100
-    sell_fee = cex_fee_pct(candidate["sell_exchange"]) / 100
-    return (sell_bid * (1 - sell_fee) / (buy_ask * (1 + buy_fee)) - 1) * 100 - EXTRA_COST / TRADE_SIZE * 100 - num(transfer.get("fee_usd")) / TRADE_SIZE * 100
-
-
-def format_cex_cex_alert(candidate: dict, net_pct: float) -> str:
-    exchange_names = {
-        "bingx": "BingX", "binance": "Binance", "bybit": "Bybit",
-        "okx": "OKX", "kucoin": "KuCoin", "lbank": "LBank", "kraken": "Kraken",
-        "coinbase": "Coinbase",
-    }
-    buy_exchange = exchange_names.get(str(candidate["buy_exchange"]).lower(), candidate["buy_exchange"])
-    sell_exchange = exchange_names.get(str(candidate["sell_exchange"]).lower(), candidate["sell_exchange"])
-    return (
-        f"🔍 فرصة مراجحة بين منصات التداول | {candidate['symbol']}\n"
-        f"🟢 الشراء من: {buy_exchange} ({candidate['buy_pair']})\n"
-        f"🔴 البيع على: {sell_exchange} ({candidate['sell_pair']})\n"
-        f"💵 حجم الصفقة الذي تم فحصه: {TRADE_SIZE:.2f} {candidate['quote']}\n"
-        f"📈 صافي الربح التقديري بعد الرسوم والتكاليف المحسوبة: {net_pct:.2f}%\n"
-        "✅ تم فحص دفتر الطلبات للكمية كاملةً، وليس السعر الظاهر فقط.\n"
-        "🌐 شبكة الإيداع والسحب والعقد المتطابق تم التحقق منها: " + str(candidate.get("transfer", {}).get("chain", "غير معروف")) + ".\n"
-        "رسوم السحب المقدرة داخلة في صافي الربح؛ وقد تتغير حالة الشبكة بعد الفحص.\n"
-        "⚠️ لم يتم التأكد من توفر الرصيد أو تنفيذ التحويل الفعلي. "
-        "قد يختلف الربح الفعلي عند التنفيذ بسبب تغير الأسعار والرسوم.\n"
-        "🛡️ هذا تنبيه للمراقبة فقط؛ البوت لم ينفذ أي عملية شراء أو بيع."
-    )
-
-
 def cex_fee_pct(exchange: str) -> float:
-    return FEES.get(exchange, DEFAULT_CEX_FEE)
+    # CCXT renamed Gate.io's ID to "gate"; honor either configuration spelling.
+    aliases = {"gate": "gateio"}
+    return FEES.get(exchange, FEES.get(aliases.get(exchange, ""), DEFAULT_CEX_FEE))
 
 
 # BingX's signed capital configuration returns explicit deposit/withdraw flags and contract addresses.
@@ -917,7 +680,7 @@ def bingx_networks() -> dict[str, dict]:
                 if chain:
                     records[chain] = {"chain":chain,"dep":flag(row.get("depositEnable")),"wd":flag(row.get("withdrawEnable")),
                                       "contract":contract(row.get("contractAddress")),"fee":num(row.get("withdrawFee")),
-                                      "fee_asset":symbol,"min_deposit":num(row.get("depositMin")),"min_withdraw":num(row.get("withdrawMin")),"fee_known":"withdrawFee" in row}
+                                      "fee_asset":symbol,"min_deposit":num(row.get("depositMin")),"min_withdraw":num(row.get("withdrawMin"))}
             if symbol and records: out[symbol] = records
         print(f"BingX network records: {len(out)} currencies")
         return out
@@ -941,27 +704,6 @@ def find_contract(payload: Any, depth: int = 0) -> str:
     return ""
 
 
-def find_network_token_address(payload: Any, chain: str, depth: int = 0) -> str:
-    """Extract and normalize a token contract/mint for the specified chain."""
-    if depth > 4:
-        return ""
-    if isinstance(payload, dict):
-        for key in ("contractAddress", "contract_address", "tokenAddress", "token_address", "contract", "address"):
-            value = token_address(chain, payload.get(key))
-            if value:
-                return value
-        for key in ("info", "networkList", "networks", "network", "chain"):
-            value = find_network_token_address(payload.get(key), chain, depth + 1)
-            if value:
-                return value
-    elif isinstance(payload, list):
-        for item in payload:
-            value = find_network_token_address(item, chain, depth + 1)
-            if value:
-                return value
-    return ""
-
-
 def cex_network_records(currency: dict, symbol: str) -> list[dict]:
     raw = currency.get("networks")
     info = currency.get("info")
@@ -976,73 +718,56 @@ def cex_network_records(currency: dict, symbol: str) -> list[dict]:
         wd = flag(row.get("withdraw", row.get("withdrawEnable", row.get("canDraw"))))
         fee = num(row.get("fee", row.get("withdrawFee", row.get("withdrawFeeRate", 0))))
         fee_asset = str(row.get("feeAssetCode") or row.get("feeCode") or row.get("feeCurrency") or symbol).upper()
-        out.append({"chain":chain,"dep":dep,"wd":wd,"contract":find_network_token_address(row, chain) or find_contract(row),"fee":fee,"fee_asset":fee_asset,
+        out.append({"chain":chain,"dep":dep,"wd":wd,"contract":find_contract(row),"fee":fee,"fee_asset":fee_asset,
                     "min_deposit":num(row.get("minDeposit",row.get("depositMin"))),
-                    "min_withdraw":num(row.get("withdrawMin",row.get("minLimit"))),"fee_known":any(name in row for name in ("fee","withdrawFee","withdrawFeeRate"))})
+                    "min_withdraw":num(row.get("withdrawMin",row.get("minLimit")))})
     return out
 
 
 def verify_network(exchange_id: str, currencies: dict, symbol: str, chain: str, direction: str,
                    dex_address: str, ask: float) -> dict | None:
     base_symbol, _ = split_multiplier(symbol)
-    expected_contract = token_address(chain, dex_address)
-    if not expected_contract:
-        return None
+    if CHAIN_CONFIG.get(chain, {}).get("solana"):
+        if REQUIRE_CONFIRMED_NETWORK: return None
+        fee_usd = UNKNOWN_CEX_WITHDRAW_FEE_USD if direction == "cex2dex" else 0.0
+        return {"fee_usd":fee_usd,"match":False,"network_confirmed":False}
+    expected_contract = contract(dex_address)
+    if not expected_contract: return None
     if exchange_id == "bingx":
         records = [BINGX_NETWORKS.get(symbol, {}).get(chain) or BINGX_NETWORKS.get(base_symbol, {}).get(chain)]
     else:
-        currency = next((val for key, val in currencies.items()
-                         if str(key).upper() in {symbol.upper(), base_symbol.upper()}), None)
+        currency = next((val for key,val in currencies.items() if str(key).upper() in {symbol.upper(),base_symbol.upper()}), None)
         records = cex_network_records(currency, base_symbol) if isinstance(currency, dict) else []
-        records = [row for row in records if row["chain"] == chain]
-
-    matching = [
-        row for row in records
-        if row and token_address(chain, row.get("contract")) == expected_contract
-    ]
-    known_contracts = [
-        token_address(chain, row.get("contract"))
-        for row in records if row and token_address(chain, row.get("contract"))
-    ]
+        records = [r for r in records if r["chain"] == chain]
     if not REQUIRE_CONFIRMED_NETWORK:
-        # Contract identity can be cross-checked without claiming that the exchange
-        # currently enables deposits or withdrawals for the selected network.
-        if known_contracts and expected_contract not in known_contracts:
-            return None
+        # CoinGecko contract identity is checked upstream; ignore CEX deposit/withdraw flags,
+        # but reject any known contradictory CEX contract and preserve available fee data.
+        matching = [r for r in records if r and contract(r.get("contract")) == expected_contract]
+        known_contracts = [contract(r.get("contract")) for r in records if r and contract(r.get("contract"))]
+        if known_contracts and expected_contract not in known_contracts: return None
         row = matching[0] if matching else None
         fee_usd = UNKNOWN_CEX_WITHDRAW_FEE_USD if direction == "cex2dex" else 0.0
         if row and direction == "cex2dex":
-            fee = num(row.get("fee"))
-            asset = str(row.get("fee_asset") or base_symbol).upper()
+            fee = num(row.get("fee")); asset = str(row.get("fee_asset") or base_symbol).upper()
             if fee > 0:
-                if asset in {symbol.upper(), base_symbol.upper()}:
-                    fee_usd = max(fee_usd, fee * ask)
-                elif asset in QUOTES:
-                    fee_usd = max(fee_usd, fee)
-        return {"fee_usd": fee_usd, "match": bool(row), "network_confirmed": False}
-
-    for row in matching:
+                if asset in {symbol.upper(),base_symbol}: fee_usd = max(fee_usd, fee * ask)
+                elif asset in QUOTES: fee_usd = max(fee_usd, fee)
+        return {"fee_usd":fee_usd,"match":bool(row),"network_confirmed":False}
+    for row in records:
+        if not row: continue
         enabled = row.get("dep") if direction == "dex2cex" else row.get("wd")
-        if enabled is not True:
-            continue
+        if enabled is not True: continue  # unknown is never confirmation
+        if not row.get("contract") or row["contract"] != expected_contract: continue
         fee_usd = 0.0
         fee = num(row.get("fee")) if direction == "cex2dex" else 0.0
         asset = str(row.get("fee_asset") or base_symbol).upper()
         if fee > 0:
-            if asset in {symbol.upper(), base_symbol.upper()}:
-                fee_usd = fee * ask
-            elif asset in QUOTES:
-                fee_usd = fee
-            else:
-                continue
-        return {
-            "fee_usd": fee_usd,
-            "match": True,
-            "network_confirmed": True,
-            "min_deposit": num(row.get("min_deposit")),
-            "min_withdraw": num(row.get("min_withdraw")),
-        }
+            if asset in {symbol.upper(),base_symbol.upper()}: fee_usd = fee * ask
+            elif asset in QUOTES: fee_usd = fee
+            else: continue  # fee asset cannot safely be valued
+        return {"fee_usd":fee_usd,"match":True,"min_deposit":num(row.get("min_deposit")),"min_withdraw":num(row.get("min_withdraw"))}
     return None
+
 
 # -------------------- Contract identity from CoinGecko --------------------
 CG_PLATFORM = {"binance-smart-chain":"bsc","base":"base","polygon-pos":"polygon","arbitrum-one":"arbitrum",
@@ -1083,157 +808,6 @@ def contract_is_verified(chain: str, address: str, symbol: str) -> bool:
     matches = CG_INDEX.get((chain,token_address(chain,address)),[])
     symbols = {row[1] for row in matches if row[1]}
     return symbol.upper() in symbols and len(symbols) == 1
-
-
-# -------------------- Exchange market listing/delisting change monitor --------------------
-def track_cex_market_changes(state: dict, exchanges: dict) -> tuple[list[str], list[str]]:
-    """Detect spot additions immediately; require two consecutive missing snapshots for a delisting warning."""
-    cache = state.get("cex_market_watch")
-    if not isinstance(cache, dict):
-        cache = {}
-    missing_cache = state.get("cex_market_missing")
-    if not isinstance(missing_cache, dict):
-        missing_cache = {}
-    new_symbols: set[str] = set()
-    alerts: list[str] = []
-    confirmed_removals = 0
-    pending_removals = 0
-    display = {"bingx":"BingX","binance":"Binance","bybit":"Bybit","okx":"OKX",
-               "kucoin":"KuCoin","lbank":"LBank",
-               "kraken":"Kraken","coinbase":"Coinbase"}
-    for exchange_id, client in exchanges.items():
-        markets = getattr(client, "markets", {}) or {}
-        if not isinstance(markets, dict) or not markets:
-            continue
-        current = set()
-        for market in markets.values():
-            if not is_spot_market(market, str(market.get("symbol") or "")):
-                continue
-            if str(market.get("quote") or "").upper() not in QUOTES:
-                continue
-            base = _coincarp_symbol(market.get("base"))
-            if base and base not in BLOCKLIST:
-                current.add(base)
-
-        # Age previously missing symbols only after another successful, non-empty
-        # market snapshot. A temporary omission therefore cannot trigger a warning.
-        pending_raw = missing_cache.get(exchange_id)
-        pending = {
-            _coincarp_symbol(symbol): max(1, int(num(count)))
-            for symbol, count in pending_raw.items()
-            if _coincarp_symbol(symbol)
-        } if isinstance(pending_raw, dict) else {}
-        name = display.get(exchange_id, exchange_id)
-        for symbol in list(pending):
-            if symbol in current:
-                pending.pop(symbol, None)
-                continue
-            pending[symbol] += 1
-            if pending[symbol] >= 2:
-                alerts.append(
-                    f"⚠️ اختفاء سوق فوري في فحصين متتاليين: {symbol} من {name}. "
-                    "احتمال شطب أو إيقاف مؤقت؛ تحقق من إعلان المنصة قبل أي قرار."
-                )
-                pending.pop(symbol, None)
-                confirmed_removals += 1
-
-        previous_raw = cache.get(exchange_id)
-        if isinstance(previous_raw, list):
-            previous = {_coincarp_symbol(value) for value in previous_raw if _coincarp_symbol(value)}
-            added, removed = current - previous, previous - current
-            for symbol in sorted(added)[:30]:
-                new_symbols.add(symbol)
-                alerts.append(f"🆕 إدراج سوق فوري جديد: {symbol} على {name}. تمت إضافته للمراقبة.")
-            for symbol in sorted(removed)[:30]:
-                pending.setdefault(symbol, 1)
-        pending_removals += len(pending)
-        if pending:
-            missing_cache[exchange_id] = pending
-        else:
-            missing_cache.pop(exchange_id, None)
-        cache[exchange_id] = sorted(current)
-
-    state["cex_market_watch"] = cache
-    state["cex_market_missing"] = missing_cache
-    print("CEX market changes:", json.dumps({
-        "new_symbols":len(new_symbols),"alerts":len(alerts),
-        "confirmed_removals":confirmed_removals,"pending_removals":pending_removals,
-        "exchanges_checked":len(exchanges),
-    }, sort_keys=True), flush=True)
-    return sorted(new_symbols), alerts
-
-
-# -------------------- BingX listing and delisting announcements --------------------
-BINGX_ANNOUNCEMENT_TYPES = ("SpotListing", "InnovationListing", "Delisting")
-BINGX_ANNOUNCEMENT_URL = f"{BINGX}/openApi/content/v1/announcement"
-
-
-def _announcement_symbol_candidates(text: str) -> list[str]:
-    """Extract conservative ticker candidates from official announcement text."""
-    values = []
-    for match in re.findall(r"\(([A-Za-z0-9]{2,20})\)", str(text or "")):
-        symbol = _coincarp_symbol(match)
-        if symbol and symbol not in BLOCKLIST and symbol not in values:
-            values.append(symbol)
-    return values
-
-
-def fetch_bingx_announcements(state: dict) -> tuple[list[str], list[str]]:
-    """Fetch public BingX spot listing/delisting notices; never calls trading APIs."""
-    seen = state.get("bingx_announcement_seen")
-    first_run = not isinstance(seen, list)
-    known = {str(value) for value in seen} if isinstance(seen, list) else set()
-    observed = set(known)
-    alerts: list[str] = []
-    listing_symbols: list[str] = []
-    headers = {"User-Agent": "arb-alert/5.0", "X-SOURCE-KEY": "BX-AI-SKILL"}
-    for category in BINGX_ANNOUNCEMENT_TYPES:
-        try:
-            LIMITER_COINCARP.wait()
-            response = requests.get(
-                BINGX_ANNOUNCEMENT_URL,
-                params={"contentType": category, "language": "en-us", "page": 1, "pageSize": 10},
-                headers=headers, timeout=20,
-            )
-            response.raise_for_status()
-            body = response.json()
-            if not isinstance(body, dict) or num(body.get("code")) != 0:
-                raise ValueError("BingX announcement API returned an invalid response")
-            data = body.get("data") or {}
-            rows = data.get("list") if isinstance(data, dict) else []
-            for row in rows or []:
-                if not isinstance(row, dict):
-                    continue
-                title = str(row.get("title") or "").strip()
-                content = str(row.get("content") or "").strip()
-                url = str(row.get("url") or "").strip()
-                published = str(row.get("releaseTime") or row.get("time") or "").strip()
-                key = url or f"{category}:{title}:{published}"
-                if not title or not key:
-                    continue
-                observed.add(key)
-                if category in {"SpotListing", "InnovationListing"}:
-                    for symbol in _announcement_symbol_candidates(title + " " + content):
-                        if symbol not in listing_symbols:
-                            listing_symbols.append(symbol)
-                if not first_run and key not in known:
-                    label = "إدراج عملة جديدة على BingX" if category in {"SpotListing", "InnovationListing"} else "إعلان شطب/إيقاف عملة على BingX"
-                    message = f"📢 {label}\n{title}"
-                    if published:
-                        message += f"\n🕒 تاريخ الإعلان: {published}"
-                    if url:
-                        message += f"\n🔗 {url}"
-                    message += "\n⚠️ هذا إشعار رسمي بالمعلومة المنشورة فقط؛ تحقق من الزوج وموعد بدء/إيقاف التداول قبل أي قرار."
-                    alerts.append(message)
-        except Exception as exc:
-            print(f"BingX {category} announcements unavailable ({type(exc).__name__})", file=sys.stderr)
-    state["bingx_announcement_seen"] = list(observed)[-500:]
-    print("bingx_announcement_diagnostics:", json.dumps({
-        "first_run_baseline": first_run, "tracked_categories": list(BINGX_ANNOUNCEMENT_TYPES),
-        "known_items": len(observed), "new_alerts": len(alerts),
-        "listing_symbols": len(listing_symbols),
-    }, ensure_ascii=False, sort_keys=True), flush=True)
-    return alerts, listing_symbols
 
 
 # -------------------- CoinCarp supplemental discovery --------------------
@@ -1305,26 +879,6 @@ class _CoinCarpListParser(HTMLParser):
             self.rows.pop()
         elif tag == "table" and self.tables:
             self.tables.pop()
-
-
-def parse_coincarp_page_count(document: str) -> int:
-    """Return the last numbered CoinCarp meme page linked by the listing."""
-    page_numbers = [int(value) for value in re.findall(
-        r'/category/memes/pn_(\d+)\.html', document or "", re.I
-    )]
-    # CoinCarp currently renders 100 assets per page and exposes the last page
-    # in its pagination. Keep a defensive ceiling against malformed markup.
-    return max(1, min(500, max(page_numbers, default=1)))
-
-
-def coincarp_page_batch(page_count: int, cursor: int, limit: int) -> tuple[list[int], int]:
-    """Return a bounded circular page batch and the next page cursor."""
-    count = max(1, int(page_count))
-    start = min(count, max(1, int(cursor)))
-    batch_size = min(count, max(1, int(limit)))
-    pages = [((start - 1 + offset) % count) + 1 for offset in range(batch_size)]
-    next_cursor = ((start - 1 + batch_size) % count) + 1
-    return pages, next_cursor
 
 
 def parse_coincarp_list_html(document: str) -> list[dict]:
@@ -1443,60 +997,29 @@ def load_coincarp(state: dict, cex_symbols: set[str]) -> tuple[set[str], dict[st
     if not old_assets or now - fetched_at >= COINCARP_CACHE_TTL:
         fresh: dict[str, dict] = {}
         successful_pages = 0
-        expected_pages = 0
-        meme_next_cursor: int | None = None
         for url in COINCARP_LIST_PAGES:
             try:
-                first_html = fetch_coincarp_html(url)
-                page_urls = [url]
-                if url.rstrip("/") == "https://www.coincarp.com/category/memes":
-                    page_count = parse_coincarp_page_count(first_html)
-                    cursor = int(num(cache.get("meme_page_cursor")) or 1)
-                    pages, meme_next_cursor = coincarp_page_batch(
-                        page_count, cursor, COINCARP_MAX_LIST_PAGES
-                    )
-                    page_urls = [
-                        url if page == 1 else f"https://www.coincarp.com/category/memes/pn_{page}.html"
-                        for page in pages
-                    ]
-                    print(
-                        f"CoinCarp meme pagination: {page_count} total; "
-                        f"batch={pages[0]}-{pages[-1]} ({len(pages)} pages)",
-                        file=sys.stderr,
-                    )
-                expected_pages += len(page_urls)
-                for page_url in page_urls:
-                    try:
-                        document = first_html if page_url == url else fetch_coincarp_html(page_url)
-                        records = parse_coincarp_list_html(document)
-                        if records:
-                            successful_pages += 1
-                            for item in records:
-                                fresh[item["slug"]] = item
-                        else:
-                            print(f"CoinCarp list had no parseable assets: {page_url}", file=sys.stderr)
-                    except Exception as exc:
-                        print(f"CoinCarp list page unavailable ({type(exc).__name__}): {page_url}", file=sys.stderr)
+                records = parse_coincarp_list_html(fetch_coincarp_html(url))
+                if records:
+                    successful_pages += 1
+                    for item in records:
+                        fresh[item["slug"]] = item
+                else:
+                    print(f"CoinCarp list had no parseable assets: {url}", file=sys.stderr)
             except Exception as exc:
                 print(f"CoinCarp list unavailable ({type(exc).__name__})", file=sys.stderr)
         if fresh:
-            merged = {
-                str(item.get("slug")): item
-                for item in old_assets if isinstance(item, dict) and item.get("slug")
-            }
-            for slug, item in fresh.items():
-                previous = merged.get(slug)
-                if previous and previous.get("symbol") and not item.get("symbol"):
-                    item["symbol"] = previous["symbol"]
-                merged[slug] = item
-            cache["assets"] = list(merged.values())
-            if expected_pages > 0 and successful_pages == expected_pages:
-                if meme_next_cursor is not None:
-                    cache["meme_page_cursor"] = meme_next_cursor
-                    if meme_next_cursor == 1:
-                        cache["fetched_at"] = now
-                else:
-                    cache["fetched_at"] = now
+            if successful_pages == len(COINCARP_LIST_PAGES):
+                cache["assets"] = list(fresh.values())
+                cache["fetched_at"] = now
+            else:
+                merged = {str(item.get("slug")): item for item in old_assets if isinstance(item, dict) and item.get("slug")}
+                for slug, item in fresh.items():
+                    previous = merged.get(slug)
+                    if previous and previous.get("symbol") and not item.get("symbol"):
+                        item["symbol"] = previous["symbol"]
+                    merged[slug] = item
+                cache["assets"] = list(merged.values())
             cache["details"] = details
         elif old_assets:
             print("CoinCarp unavailable; using cached discovery listings", file=sys.stderr)
@@ -1506,12 +1029,7 @@ def load_coincarp(state: dict, cex_symbols: set[str]) -> tuple[set[str], dict[st
     cex_symbols.discard("")
     details = cache.get("details") if isinstance(cache.get("details"), dict) else {}
     detail_requests = 0
-    detail_cursor = str(cache.get("detail_cursor") or "")
-    cursor_index = next((i for i, row in enumerate(assets) if str(row.get("slug") or "") == detail_cursor), -1)
-    ordered_assets = assets[cursor_index + 1:] + assets[:cursor_index + 1] if cursor_index >= 0 else assets
-    last_detail_slug = detail_cursor
-    deferred_detail_candidates = 0
-    for item in ordered_assets:
+    for item in assets:
         slug = str(item.get("slug") or "")
         if not slug or not item.get("url"):
             continue
@@ -1527,25 +1045,18 @@ def load_coincarp(state: dict, cex_symbols: set[str]) -> tuple[set[str], dict[st
         lookup_symbol = bool(item.get("lookup_symbol")) or not symbol
         if success_fresh or failed_recently or (symbol and not candidate and not lookup_symbol):
             continue
-        if detail_requests >= COINCARP_MAX_DETAIL_FETCHES:
-            deferred_detail_candidates += 1
-            continue
         try:
             result = parse_coincarp_detail_html(fetch_coincarp_html(str(item["url"])))
             detail_requests += 1
-            last_detail_slug = slug
             resolved_symbol = result["symbol"] or symbol
             if resolved_symbol:
                 item["symbol"] = resolved_symbol
             details[slug] = {"ok": True, "fetched_at": now, "symbol": resolved_symbol, "contracts": result["contracts"]}
         except Exception as exc:
             detail_requests += 1
-            last_detail_slug = slug
             details[slug] = {"ok": False, "attempted_at": now, "symbol": symbol, "contracts": (cached or {}).get("contracts", [])}
             print(f"CoinCarp asset details unavailable for {slug} ({type(exc).__name__})", file=sys.stderr)
 
-    if last_detail_slug:
-        cache["detail_cursor"] = last_detail_slug
     source_symbols = {_coincarp_symbol(item.get("symbol")) for item in assets}
     source_symbols.discard("")
     cache["assets"] = assets
@@ -1572,338 +1083,9 @@ def load_coincarp(state: dict, cex_symbols: set[str]) -> tuple[set[str], dict[st
 
     cache["details"] = details
     state["coincarp_cache"] = cache
-    print(f"CoinCarp discovery symbols={len(source_symbols)} detail pages fetched={detail_requests} detail candidates deferred={deferred_detail_candidates} CEX-matched assets={len(detail_candidates)} contracts={sum(len(v) for chains in addresses.values() for v in chains.values())}")
+    print(f"CoinCarp discovery symbols={len(source_symbols)} detail pages fetched={detail_requests} CEX-matched assets={len(detail_candidates)} contracts={sum(len(v) for chains in addresses.values() for v in chains.values())}")
     return source_symbols, addresses
 
-
-# -------------------- Multi-source DEX token discovery --------------------
-def load_dexscreener_discovery(state: dict) -> set[str]:
-    """Use public profile/boost feeds as discovery hints, never as trade proof."""
-    cache = state.get("dexscreener_discovery")
-    if not isinstance(cache, dict):
-        cache = {}
-    now = time.time()
-    if now - num(cache.get("fetched_at")) < DEXS_DISCOVERY_CACHE_TTL:
-        return {_coincarp_symbol(value) for value in cache.get("symbols", []) if _coincarp_symbol(value)}
-
-    chain_ids = {
-        str(cfg.get("dex_chain_id", chain)).lower(): chain
-        for chain, cfg in CHAIN_CONFIG.items() if chain in CHAINS
-    }
-    addresses: dict[str, set[str]] = {}
-    feed_items = 0
-    for url in DEXS_DISCOVERY_FEEDS:
-        try:
-            LIMITER_DEX_DISCOVERY.wait()
-            response = requests.get(url, headers={"User-Agent": "arb-alert/5.0"}, timeout=20)
-            response.raise_for_status()
-            rows = response.json()
-            if isinstance(rows, dict):
-                rows = rows.get("data") or rows.get("tokens") or []
-            if not isinstance(rows, list):
-                continue
-            for row in rows:
-                if not isinstance(row, dict):
-                    continue
-                chain_id = str(row.get("chainId") or "").lower()
-                chain = chain_ids.get(chain_id)
-                address = token_address(chain, row.get("tokenAddress")) if chain else ""
-                if address:
-                    addresses.setdefault(chain, set()).add(address)
-                    feed_items += 1
-        except Exception as exc:
-            print(f"DexScreener discovery feed unavailable ({type(exc).__name__}): {url}", file=sys.stderr)
-
-    symbols: set[str] = set()
-    resolved_tokens = 0
-    for chain, values in addresses.items():
-        chain_id = str(CHAIN_CONFIG[chain].get("dex_chain_id", chain)).lower()
-        ordered = sorted(values)
-        for offset in range(0, len(ordered), 30):
-            batch = ordered[offset:offset + 30]
-            try:
-                LIMITER_DEX.wait()
-                response = requests.get(
-                    f"https://api.dexscreener.com/tokens/v1/{chain_id}/" + ",".join(batch),
-                    headers={"User-Agent": "arb-alert/5.0"}, timeout=25,
-                )
-                response.raise_for_status()
-                pairs = response.json()
-                if isinstance(pairs, dict):
-                    pairs = pairs.get("pairs") or []
-                for pair in pairs if isinstance(pairs, list) else []:
-                    if not isinstance(pair, dict):
-                        continue
-                    base = pair.get("baseToken") or {}
-                    address = token_address(chain, base.get("address"))
-                    if address not in set(batch):
-                        continue
-                    symbol = _coincarp_symbol(base.get("symbol"))
-                    if symbol and symbol not in BLOCKLIST:
-                        symbols.add(symbol)
-                        resolved_tokens += 1
-            except Exception as exc:
-                print(f"DexScreener token batch unavailable on {chain} ({type(exc).__name__})", file=sys.stderr)
-
-    if symbols:
-        cache = {
-            "fetched_at": now, "symbols": sorted(symbols),
-            "feed_token_addresses": sum(len(values) for values in addresses.values()),
-            "resolved_tokens": resolved_tokens,
-        }
-        state["dexscreener_discovery"] = cache
-    elif cache.get("symbols"):
-        state["dexscreener_discovery"] = cache
-        symbols = {_coincarp_symbol(value) for value in cache.get("symbols", []) if _coincarp_symbol(value)}
-    else:
-        state["dexscreener_discovery"] = {
-            "fetched_at": now, "symbols": [],
-            "feed_token_addresses": sum(len(values) for values in addresses.values()),
-            "resolved_tokens": 0,
-        }
-    print("DexScreener discovery:", json.dumps({
-        "feeds": len(DEXS_DISCOVERY_FEEDS), "feed_items": feed_items,
-        "unique_addresses": sum(len(values) for values in addresses.values()),
-        "resolved_tokens": resolved_tokens, "symbols": len(symbols),
-    }, sort_keys=True), flush=True)
-    return symbols
-
-
-# -------------------- GeckoTerminal trending and new-pool discovery --------------------
-def load_geckoterminal_discovery(state: dict) -> set[str]:
-    """Rotate through public trending/new-pool pages; only supported chains enter watchlists."""
-    cache = state.get("geckoterminal_discovery")
-    if not isinstance(cache, dict):
-        cache = {}
-    now = time.time()
-    if now - num(cache.get("fetched_at")) < GECKOTERMINAL_CACHE_TTL:
-        return {_coincarp_symbol(value) for value in cache.get("symbols", []) if _coincarp_symbol(value)}
-
-    page = max(1, min(10, int(num(cache.get("next_page")) or 1)))
-    symbols: set[str] = set()
-    included_count = 0
-    supported = [chain for chain in CHAINS if chain in set(GECKOTERMINAL_NETWORKS.values())]
-    previous_chain = str(cache.get("next_chain") or "")
-    if previous_chain in supported:
-        network_chain = supported[(supported.index(previous_chain) + 1) % len(supported)]
-    else:
-        network_chain = supported[0] if supported else ""
-    gecko_network_id = next((key for key, value in GECKOTERMINAL_NETWORKS.items() if value == network_chain), "")
-    endpoints = ["networks/trending_pools", "networks/new_pools"]
-    if gecko_network_id:
-        endpoints.append(f"networks/{gecko_network_id}/new_pools")
-    for endpoint in endpoints:
-        try:
-            LIMITER_GECKOTERMINAL.wait()
-            response = requests.get(
-                f"{GECKOTERMINAL_BASE}/{endpoint}",
-                params={"include": "base_token", "page": page},
-                headers={"Accept": "application/json;version=20230302", "User-Agent": "arb-alert/5.0"},
-                timeout=25,
-            )
-            response.raise_for_status()
-            body = response.json()
-            included = body.get("included", []) if isinstance(body, dict) else []
-            for item in included if isinstance(included, list) else []:
-                if not isinstance(item, dict) or item.get("type") != "token":
-                    continue
-                token_id = str(item.get("id") or "")
-                network_id, separator, address = token_id.partition("_")
-                chain = GECKOTERMINAL_NETWORKS.get(network_id.lower()) if separator else None
-                if not chain or chain not in CHAINS or not token_address(chain, address):
-                    continue
-                attributes = item.get("attributes") or {}
-                symbol = _coincarp_symbol(attributes.get("symbol"))
-                if symbol and symbol not in BLOCKLIST:
-                    symbols.add(symbol)
-                    included_count += 1
-        except Exception as exc:
-            print(f"GeckoTerminal {endpoint} unavailable ({type(exc).__name__})", file=sys.stderr)
-
-    if symbols:
-        state["geckoterminal_discovery"] = {
-            "fetched_at": now, "symbols": sorted(symbols),
-            "next_page": 1 if page >= 10 else page + 1,
-            "next_chain": network_chain,
-            "included_tokens": included_count,
-        }
-    elif cache.get("symbols"):
-        state["geckoterminal_discovery"] = cache
-        symbols = {_coincarp_symbol(value) for value in cache.get("symbols", []) if _coincarp_symbol(value)}
-    else:
-        state["geckoterminal_discovery"] = {
-            "fetched_at": now, "symbols": [],
-            "next_page": 1 if page >= 10 else page + 1,
-            "next_chain": network_chain,
-            "included_tokens": 0,
-        }
-    print("GeckoTerminal discovery:", json.dumps({
-        "page": page, "chain": network_chain, "included_tokens": included_count, "symbols": len(symbols),
-    }, sort_keys=True), flush=True)
-    return symbols
-
-
-# -------------------- Optional Genesis Arbitrage API --------------------
-def load_genesis_discovery(state: dict) -> set[str]:
-    """Import Genesis CEX/DEX candidates as watch-only symbols; internal checks remain mandatory."""
-    if not GENESIS_API_KEY:
-        return set()
-    cache = state.get("genesis_discovery")
-    if not isinstance(cache, dict):
-        cache = {}
-    now = time.time()
-    if now - num(cache.get("fetched_at")) < GENESIS_CACHE_TTL:
-        return {_coincarp_symbol(value) for value in cache.get("symbols", []) if _coincarp_symbol(value)}
-    symbols: set[str] = set()
-    saved_rows: list[dict] = []
-    rejected_gate = 0
-    endpoints = ["/arbitrage/spot-spot"]
-    if GENESIS_DEX_ENABLED:
-        endpoints.append("/arbitrage/dex-spot")
-    for endpoint in endpoints:
-        try:
-            LIMITER_GENESIS.wait()
-            response = requests.get(
-                f"{GENESIS_API_BASE}{endpoint}",
-                headers={"X-API-Key": GENESIS_API_KEY, "Accept": "application/json",
-                         "Accept-Encoding": "gzip", "User-Agent": "arb-alert/5.0"},
-                timeout=20,
-            )
-            if response.status_code == 403:
-                print(f"Genesis API {endpoint}: plan does not include this dataset (403)", file=sys.stderr)
-                continue
-            if response.status_code in (429, 503):
-                print(f"Genesis API {endpoint}: rate/service limit HTTP {response.status_code}", file=sys.stderr)
-                continue
-            response.raise_for_status()
-            found, rows, rejected = parse_genesis_rows(response.json())
-            symbols.update(_coincarp_symbol(value) for value in found if _coincarp_symbol(value))
-            saved_rows.extend(rows[:100])
-            rejected_gate += rejected
-        except Exception as exc:
-            print(f"Genesis API {endpoint} unavailable ({type(exc).__name__})", file=sys.stderr)
-    state["genesis_discovery"] = {
-        "fetched_at": now, "symbols": sorted(symbols),
-        "signals": saved_rows[:200], "gate_rows_rejected": rejected_gate,
-    }
-    print("Genesis API:", json.dumps({
-        "configured": True, "symbols": len(symbols), "rows": len(saved_rows),
-        "gate_rows_rejected": rejected_gate, "endpoints": endpoints,
-    }, sort_keys=True), flush=True)
-    return symbols
-
-
-# -------------------- Optional ArbitrageScanner opportunity API --------------------
-def load_arbitragescanner_discovery(state: dict) -> set[str]:
-    """Import paid screener candidates as watch-only symbols; never trust them as trade proof."""
-    if not ARBITRAGESCANNER_KEY:
-        return set()
-    cache = state.get("arbitragescanner_discovery")
-    if not isinstance(cache, dict):
-        cache = {}
-    now = time.time()
-    if now - num(cache.get("fetched_at")) < ARBITRAGESCANNER_CACHE_TTL:
-        return {_coincarp_symbol(value) for value in cache.get("symbols", []) if _coincarp_symbol(value)}
-    symbols: set[str] = set()
-    signals: list[dict] = []
-    try:
-        LIMITER_ARBITRAGESCANNER.wait()
-        response = requests.get(
-            f"{ARBITRAGESCANNER_BASE}/opportunities",
-            params={
-                "strategy":"spot-spot", "limit":10, "quote":"USDT",
-                "minEntryUsd":50, "maxAgeMs":15000, "requireTransfer":"true",
-                "uniqueAsset":"true", "sort":"afterWithdraw", "profit":"afterWithdraw",
-            },
-            headers={"X-API-KEY":ARBITRAGESCANNER_KEY, "Accept":"application/json",
-                     "User-Agent":"arb-alert/5.0"},
-            timeout=20,
-        )
-        response.raise_for_status()
-        payload = response.json()
-        def walk(value: Any) -> None:
-            if isinstance(value, list):
-                for item in value:
-                    walk(item)
-            elif isinstance(value, dict):
-                asset = _coincarp_symbol(value.get("asset"))
-                buy, sell = value.get("buy"), value.get("sell")
-                if asset and isinstance(buy, dict) and isinstance(sell, dict):
-                    symbols.add(asset)
-                    signals.append({
-                        "asset":asset, "strategy":str(value.get("strategy") or ""),
-                        "net_spread_pct":num(value.get("netSpreadPct")),
-                        "entry_usd":num(value.get("entryNotionalNet") or value.get("bestEntryCost")),
-                        "open_for_ms":int(num(value.get("openForMs"))),
-                        "computed_ms":int(num(value.get("computedMs"))),
-                    })
-                for child in value.values():
-                    if isinstance(child, (dict, list)):
-                        walk(child)
-        walk(payload)
-        state["arbitragescanner_discovery"] = {
-            "fetched_at":now, "symbols":sorted(symbols), "signals":signals[:20],
-            "signal_count":len(signals),
-        }
-    except Exception as exc:
-        print(f"ArbitrageScanner API unavailable ({type(exc).__name__})", file=sys.stderr)
-        if cache.get("symbols"):
-            symbols = {_coincarp_symbol(value) for value in cache.get("symbols", []) if _coincarp_symbol(value)}
-        else:
-            state["arbitragescanner_discovery"] = {"fetched_at":now,"symbols":[],"signals":[],"signal_count":0}
-    print("ArbitrageScanner API:", json.dumps({
-        "configured":True,"symbols":len(symbols),"signals":len(signals),
-    }, sort_keys=True), flush=True)
-    return symbols
-
-
-# -------------------- Optional Birdeye trending-token discovery --------------------
-def load_birdeye_discovery(state: dict) -> set[str]:
-    """Use a configured Birdeye key for one rotating chain feed per scan."""
-    if not BIRDEYE_KEY:
-        return set()
-    cache = state.get("birdeye_discovery")
-    if not isinstance(cache, dict):
-        cache = {}
-    now = time.time()
-    if now - num(cache.get("fetched_at")) < BIRDEYE_CACHE_TTL:
-        return {_coincarp_symbol(value) for value in cache.get("symbols", []) if _coincarp_symbol(value)}
-    supported = [chain for chain in CHAINS if chain in BIRDEYE_CHAIN_IDS]
-    if not supported:
-        return set()
-    previous = str(cache.get("last_chain") or "")
-    chain = supported[(supported.index(previous) + 1) % len(supported)] if previous in supported else supported[0]
-    symbols: set[str] = set()
-    token_count = 0
-    try:
-        LIMITER_BIRDEYE.wait()
-        response = requests.get(
-            f"{BIRDEYE_BASE}/defi/token_trending",
-            params={"sort_by":"rank","sort_type":"asc","offset":0,"limit":20},
-            headers={"X-API-KEY": BIRDEYE_KEY, "x-chain": BIRDEYE_CHAIN_IDS[chain], "Accept":"application/json", "User-Agent":"arb-alert/5.0"},
-            timeout=20,
-        )
-        response.raise_for_status()
-        body = response.json()
-        data = body.get("data", {}) if isinstance(body, dict) else {}
-        tokens = data.get("tokens", []) if isinstance(data, dict) else []
-        for item in tokens if isinstance(tokens, list) else []:
-            if not isinstance(item, dict):
-                continue
-            address = token_address(chain, item.get("address"))
-            symbol = _coincarp_symbol(item.get("symbol"))
-            if address and symbol and symbol not in BLOCKLIST:
-                symbols.add(symbol)
-                token_count += 1
-        state["birdeye_discovery"] = {"fetched_at":now,"last_chain":chain,"symbols":sorted(symbols),"token_count":token_count}
-    except Exception as exc:
-        print(f"Birdeye discovery unavailable on {chain} ({type(exc).__name__})", file=sys.stderr)
-        if cache.get("symbols"):
-            symbols = {_coincarp_symbol(value) for value in cache.get("symbols", []) if _coincarp_symbol(value)}
-        else:
-            state["birdeye_discovery"] = {"fetched_at":now,"last_chain":chain,"symbols":[],"token_count":0}
-    print("Birdeye discovery:", json.dumps({"chain":chain,"tokens":token_count,"symbols":len(symbols),"configured":True}, sort_keys=True), flush=True)
-    return symbols
 
 # -------------------- DexScreener pool discovery --------------------
 def dex_pools(symbol: str) -> dict[str,dict]:
@@ -1982,113 +1164,6 @@ def estimate_net(direction: str, ex: str, bid: float, ask: float, dex_price: flo
     return gross*100-costs/TRADE_SIZE*100
 
 
-# -------------------- BSC token security (GoPlus, read-only) --------------------
-def get_goplus_security(chain: str, address: str) -> dict:
-    """Fetch/cache GoPlus security metadata. Unknown data is never interpreted as clean."""
-    if not GOPLUS_ENABLED or chain != "bsc":
-        return {"known": True, "blocked": False, "buy_tax": 0.0, "sell_tax": 0.0}
-    normalized = contract(address)
-    if not normalized:
-        return {"known": False, "blocked": True, "reason": "invalid_contract"}
-    key = normalized.lower()
-    cached = GOPLUS_SECURITY_CACHE.get(key)
-    now = time.time()
-    if cached and now - cached[0] < GOPLUS_CACHE_TTL:
-        return cached[1]
-    result = {"known": False, "blocked": True, "reason": "provider_unavailable"}
-    try:
-        LIMITER_GOPLUS.wait()
-        response = requests.get(
-            f"https://api.gopluslabs.io/api/v1/token_security/56",
-            params={"contract_addresses": normalized},
-            headers={**{"Accept": "application/json", "User-Agent": "arb-alert/5.0"},
-                     **({"Authorization": GOPLUS_ACCESS_TOKEN} if GOPLUS_ACCESS_TOKEN else {})},
-            timeout=8,
-        )
-        response.raise_for_status()
-        result = parse_goplus_security(response.json(), normalized)
-        if result.get("known") and (
-            result.get("buy_tax", 1.0) * 100 > GOPLUS_MAX_TAX_PCT
-            or result.get("sell_tax", 1.0) * 100 > GOPLUS_MAX_TAX_PCT
-        ):
-            result = {**result, "blocked": True, "reason": "tax_above_configured_limit"}
-    except Exception as exc:
-        print(f"GoPlus BSC security unavailable ({type(exc).__name__})", file=sys.stderr)
-    GOPLUS_SECURITY_CACHE[key] = (now, result)
-    return result
-
-
-# -------------------- Honeypot.is cross-check (read-only) --------------------
-HONEYPOT_CHAIN_IDS = {"ethereum": 1, "bsc": 56, "base": 8453}
-
-def get_honeypot_security(chain: str, address: str) -> dict:
-    """Independent buy/sell simulation check; inconclusive responses fail closed."""
-    chain_id = HONEYPOT_CHAIN_IDS.get(chain)
-    normalized = contract(address)
-    if not HONEYPOT_ENABLED or chain_id is None:
-        return {"known": True, "blocked": False, "skipped": True}
-    if not normalized:
-        return {"known": False, "blocked": True, "reason": "invalid_contract"}
-    key = (normalized.lower(), chain_id)
-    cached = HONEYPOT_SECURITY_CACHE.get(key)
-    now = time.time()
-    if cached and now - cached[0] < HONEYPOT_CACHE_TTL:
-        return cached[1]
-    result = {"known": False, "blocked": True, "reason": "provider_unavailable"}
-    try:
-        LIMITER_GOPLUS.wait()
-        headers = {"Accept": "application/json", "User-Agent": "arb-alert/5.0"}
-        if HONEYPOT_API_KEY:
-            headers["X-API-KEY"] = HONEYPOT_API_KEY
-        response = requests.get(
-            "https://api.honeypot.is/v2/IsHoneypot",
-            params={"address": normalized, "chainID": chain_id},
-            headers=headers, timeout=10,
-        )
-        response.raise_for_status()
-        result = parse_honeypot_result(response.json(), HONEYPOT_MAX_TAX_PCT)
-    except Exception as exc:
-        print(f"Honeypot.is check unavailable ({type(exc).__name__})", file=sys.stderr)
-    HONEYPOT_SECURITY_CACHE[key] = (now, result)
-    return result
-
-
-# -------------------- TokenSniffer optional paid risk cross-check --------------------
-TOKEN_SNIFFER_CHAIN_IDS = {
-    "ethereum": 1, "bsc": 56, "base": 8453, "polygon": 137,
-    "arbitrum": 42161, "avalanche": 43114,
-}
-
-def get_tokensniffer_security(chain: str, address: str) -> dict:
-    """Use TokenSniffer only when a paid API key is configured; unknown data fails closed."""
-    chain_id = TOKEN_SNIFFER_CHAIN_IDS.get(chain)
-    normalized = contract(address)
-    if not TOKEN_SNIFFER_API_KEY or chain_id is None:
-        return {"known": True, "blocked": False, "skipped": True}
-    if not normalized:
-        return {"known": False, "blocked": True, "reason": "invalid_contract"}
-    key = (normalized.lower(), chain_id)
-    cached = TOKEN_SNIFFER_SECURITY_CACHE.get(key)
-    now = time.time()
-    if cached and now - cached[0] < TOKEN_SNIFFER_CACHE_TTL:
-        return cached[1]
-    result = {"known": False, "blocked": True, "reason": "provider_unavailable"}
-    try:
-        response = requests.get(
-            f"https://tokensniffer.com/api/v2/tokens/{chain_id}/{normalized}",
-            params={"include_metrics": "true", "include_tests": "true", "block_until_ready": "true"},
-            headers={"Accept": "application/json", "X-API-Key": TOKEN_SNIFFER_API_KEY,
-                     "User-Agent": "arb-alert/5.0"},
-            timeout=15,
-        )
-        response.raise_for_status()
-        result = parse_tokensniffer_result(response.json(), TOKEN_SNIFFER_MIN_SCORE)
-    except Exception as exc:
-        print(f"TokenSniffer check unavailable ({type(exc).__name__})", file=sys.stderr)
-    TOKEN_SNIFFER_SECURITY_CACHE[key] = (now, result)
-    return result
-
-
 # -------------------- Actual read-only route quote --------------------
 DECIMALS_CACHE: dict[tuple[str,str],int] = {}
 
@@ -2129,42 +1204,6 @@ def kyber_quote(chain: str,token_in: str,token_out: str,amount: int) -> tuple[in
     if not out: raise ValueError("no KyberSwap route")
     cost=num(route.get("gasUsd"))+num(route.get("additionalCostUsd"))
     return int(out),cost
-
-
-def openocean_quote(chain: str, token_in: str, token_out: str, amount: int) -> tuple[int, float]:
-    """Request a read-only price quote only; never call swap/swap_quote endpoints."""
-    chain_code = supported_openocean_chain(chain)
-    if not OPENOCEAN_ENABLED or not chain_code or amount <= 0:
-        raise ValueError("OpenOcean quote is disabled or chain is unsupported")
-    LIMITER_KYBER.wait()
-    data = http_json(
-        "GET", f"https://open-api.openocean.finance/v4/{chain_code}/quote",
-        params={
-            "inTokenAddress": token_in, "outTokenAddress": token_out,
-            "amountDecimals": str(amount), "gasPriceDecimals": "1000000000",
-            "slippage": "1",
-        },
-        headers={"Accept": "application/json", "User-Agent": "arb-alert/5.0"},
-        timeout=25,
-    )
-    return parse_openocean_quote(data, amount)
-
-
-def evm_quote(chain: str, token_in: str, token_out: str, amount: int) -> tuple[int, float]:
-    """Compare quote-only providers and return the highest validated output."""
-    quotes = []
-    try:
-        quotes.append(kyber_quote(chain, token_in, token_out, amount))
-    except Exception as exc:
-        print(f"KyberSwap quote unavailable ({type(exc).__name__})", file=sys.stderr)
-    if OPENOCEAN_ENABLED:
-        try:
-            quotes.append(openocean_quote(chain, token_in, token_out, amount))
-        except Exception as exc:
-            print(f"OpenOcean quote unavailable ({type(exc).__name__})", file=sys.stderr)
-    if not quotes:
-        raise ValueError("no validated EVM DEX quote provider available")
-    return max(quotes, key=lambda item: item[0])
 
 
 def jupiter_quote(token_in: str,token_out: str,amount: int) -> tuple[int,float]:
@@ -2214,24 +1253,15 @@ def confirmed_net(direction: str,exchange: str,symbol: str,chain: str,pool: dict
     if not stable: raise ValueError("stable asset contract missing")
     stable_dec=int(cfg.get("stable_decimals",6)); addr=pool["addr"]; decimals=token_decimals(chain,addr)
     _,multiplier=split_multiplier(symbol); fee=cex_fee_pct(exchange)/100
-    security = pool.get("goplus_security") if chain == "bsc" and GOPLUS_ENABLED else None
-    if chain == "bsc" and GOPLUS_ENABLED and (not isinstance(security, dict) or not security.get("known") or security.get("blocked")):
-        raise ValueError("BSC token security is unknown or blocked by GoPlus")
     if direction=="dex2cex":
-        out,route_cost=evm_quote(chain,stable,addr,int(Decimal(str(TRADE_SIZE))*Decimal(10)**stable_dec))
+        out,route_cost=kyber_quote(chain,stable,addr,int(Decimal(str(TRADE_SIZE))*Decimal(10)**stable_dec))
         token_amount=out/(10**decimals)/multiplier
-        if security is not None:
-            token_amount=apply_token_tax(token_amount, security.get("buy_tax"))
-            token_amount=apply_token_tax(token_amount, security.get("transfer_tax"))
         actual_bid=orderbook_sell_vwap(exchange_obj,pair,token_amount)
         if not actual_bid: raise ValueError("CEX bid depth cannot fill Kyber output")
         usd=token_amount*actual_bid*(1-fee)
     else:
         amount=TRADE_SIZE/ask*(1-fee)*multiplier
-        if security is not None:
-            amount=apply_token_tax(amount, security.get("transfer_tax"))
-            amount=apply_token_tax(amount, security.get("sell_tax"))
-        out,route_cost=evm_quote(chain,addr,stable,int(Decimal(str(amount))*Decimal(10)**decimals))
+        out,route_cost=kyber_quote(chain,addr,stable,int(Decimal(str(amount))*Decimal(10)**decimals))
         usd=out/(10**stable_dec)
     network_cost=max(gas_cost(chain),route_cost)
     safety=execution_slippage(bool(pool.get("risky")))
@@ -2258,17 +1288,7 @@ def format_alert(row: tuple) -> str:
     dex_name="Jupiter" if CHAIN_CONFIG.get(chain,{}).get("solana") else "KyberSwap"
     dex=f"{dex_name} ({CHAIN_CONFIG.get(chain,{}).get('name',chain)})"
     buy,sell=(dex,cex) if direction=="dex2cex" else (cex,dex)
-    message = f"{symbol} | شراء من: {buy} | بيع إلى: {sell}"
-    if len(row) > 9 and isinstance(row[9], dict):
-        pool = row[9]
-        liquidity, volume_24h, transactions = num(pool.get("liq")), num(pool.get("vol")), num(pool.get("txn"))
-        level = "ضعيفة جداً" if liquidity < 1000 else "ضعيفة" if liquidity < 10000 else "محدودة" if liquidity < 50000 else "أفضل"
-        message += (
-            f"\n💧 سيولة مجمع DEX: {liquidity:,.0f}$ ({level})"
-            f"\n📊 حجم تداول 24 ساعة: {volume_24h:,.0f}$ | عدد العمليات: {transactions:,.0f}"
-            "\n⚠️ السيولة المنخفضة قد تسبب انزلاقاً سعرياً وصعوبة في تنفيذ الكمية."
-        )
-    return message
+    return f"{symbol} | شراء من: {buy} | بيع إلى: {sell}"
 
 
 def _utf16_units(text: str) -> int:
@@ -2335,39 +1355,91 @@ def send_alerts(alerts: list[str]) -> bool:
             print(f"Telegram send failed ({type(exc).__name__}; message {index + 1}/{len(messages)})",file=sys.stderr); return False
         if index + 1 < len(messages):
             time.sleep(1)
-    print(f"Telegram accepted {len(alerts)} notification item(s) across {len(messages)} message(s)")
+    print(f"Telegram accepted {len(alerts)} verified route alert(s) across {len(messages)} message(s)")
     return True
 
 
 def verify_wallet(alerts: list[tuple]) -> list[tuple]:
-    confirmed=[]
-    rows=sorted(alerts,key=lambda item:-item[0])[:WALLET_MAX]
-    started=time.monotonic(); failed=skipped=below_threshold=0
-    for index,row in enumerate(rows,1):
-        rough,symbol,ex,chain,direction,bid,ask,exact,dex_price,pool,risky,network,exchange_obj,pair=row
-        if not CHAIN_CONFIG.get(chain,{}).get("solana") and not CHAIN_CONFIG.get(chain,{}).get("kyber_chain"):
-            skipped+=1
-        else:
-            pool["risky"]=risky
-            extra=network.get("fee_usd",0) if direction=="cex2dex" else 0
-            try: actual=confirmed_net(direction,ex,symbol,chain,pool,bid,ask,extra,exchange_obj,pair)
+    """Confirm the best routes concurrently across exchanges, serially per exchange.
+
+    Each exchange's CCXT client is confined to one worker. Provider limiters remain
+    process-wide, so parallel confirmation cannot bypass Kyber/Jupiter rate limits.
+    """
+    rows = sorted(alerts, key=lambda item: -item[0])[:WALLET_MAX]
+    if not rows:
+        print("route_confirmation_summary:", json.dumps({
+            "planned": 0, "confirmed": 0, "failed": 0, "unsupported_chain": 0,
+            "below_threshold": 0, "workers": 0, "elapsed_seconds": 0.0,
+        }, sort_keys=True), flush=True)
+        return []
+
+    groups: dict[str, list[tuple]] = {}
+    for row in rows:
+        groups.setdefault(str(row[2]), []).append(row)
+
+    started = time.monotonic()
+
+    def confirm_exchange(exchange_id: str, exchange_rows: list[tuple]):
+        confirmed_rows = []
+        failed = skipped = below_threshold = 0
+        for row in exchange_rows:
+            rough, symbol, ex, chain, direction, bid, ask, exact, dex_price, pool, risky, network, exchange_obj, pair = row
+            if not CHAIN_CONFIG.get(chain, {}).get("solana") and not CHAIN_CONFIG.get(chain, {}).get("kyber_chain"):
+                skipped += 1
+                continue
+            pool["risky"] = risky
+            extra = network.get("fee_usd", 0) if direction == "cex2dex" else 0
+            try:
+                actual = confirmed_net(direction, ex, symbol, chain, pool, bid, ask,
+                                       extra, exchange_obj, pair)
             except Exception as exc:
-                failed+=1
-                print(f"route confirmation failed {symbol}/{chain} ({failure_label(exc)})",file=sys.stderr)
+                failed += 1
+                print(f"route confirmation failed {symbol}/{chain} ({failure_label(exc)})", file=sys.stderr)
             else:
-                threshold=profit_threshold(risky)
-                if actual>0 and actual>=threshold: confirmed.append((actual,)+row[1:])
-                else: below_threshold+=1
-        print("route_confirmation_progress:",json.dumps({
-            "completed":index,"planned":len(rows),"confirmed":len(confirmed),
-            "failed":failed,"unsupported_chain":skipped,"below_threshold":below_threshold,
-            "elapsed_seconds":round(time.monotonic()-started,3),
-        },sort_keys=True),flush=True)
-    print("route_confirmation_summary:",json.dumps({
-        "planned":len(rows),"confirmed":len(confirmed),"failed":failed,
-        "unsupported_chain":skipped,"below_threshold":below_threshold,
-        "elapsed_seconds":round(time.monotonic()-started,3),
-    },sort_keys=True),flush=True)
+                threshold = profit_threshold(risky)
+                if actual > 0 and actual >= threshold:
+                    confirmed_rows.append((actual,) + row[1:])
+                else:
+                    below_threshold += 1
+        return exchange_id, confirmed_rows, failed, skipped, below_threshold
+
+    workers = min(CONFIRM_WORKERS, len(groups))
+    confirmed = []
+    failed = skipped = below_threshold = completed = 0
+    print("route_confirmation_workers:", json.dumps({
+        "planned": len(rows), "exchange_groups": len(groups), "workers": workers,
+        "serial_within_exchange": True,
+    }, sort_keys=True), flush=True)
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        futures = {
+            executor.submit(confirm_exchange, exchange_id, exchange_rows): exchange_id
+            for exchange_id, exchange_rows in groups.items()
+        }
+        for future in as_completed(futures):
+            exchange_id = futures[future]
+            try:
+                _, accepted, group_failed, group_skipped, group_below = future.result()
+            except Exception as exc:
+                group_failed, group_skipped, group_below, accepted = len(groups[exchange_id]), 0, 0, []
+                print(f"route confirmation worker failed {exchange_id} ({type(exc).__name__})", file=sys.stderr)
+            confirmed.extend(accepted)
+            failed += group_failed
+            skipped += group_skipped
+            below_threshold += group_below
+            completed += len(groups[exchange_id])
+            print("route_confirmation_progress:", json.dumps({
+                "completed": completed, "planned": len(rows), "confirmed": len(confirmed),
+                "failed": failed, "unsupported_chain": skipped,
+                "below_threshold": below_threshold, "exchange": exchange_id,
+                "elapsed_seconds": round(time.monotonic() - started, 3),
+            }, sort_keys=True), flush=True)
+
+    confirmed.sort(key=lambda item: -item[0])
+    print("route_confirmation_summary:", json.dumps({
+        "planned": len(rows), "confirmed": len(confirmed), "failed": failed,
+        "unsupported_chain": skipped, "below_threshold": below_threshold,
+        "workers": workers, "elapsed_seconds": round(time.monotonic() - started, 3),
+    }, sort_keys=True), flush=True)
     return confirmed
 
 
@@ -2383,12 +1455,6 @@ def scan_dex_queries(todo: list[str], found: dict, state: dict, now: float) -> d
     progress_at = started_at
     processed = lookup_failed = deferred = 0
     last_started_index = -1
-    failed_symbols: list[str] = []
-    attempted_symbols: set[str] = set()
-    previous_retry_queue = [
-        str(symbol) for symbol in state.get("dex_retry_queue", [])
-        if str(symbol) in set(todo)
-    ]
 
     def search(symbol: str):
         if time.monotonic() - started_at > BUDGET_MIN * 60:
@@ -2429,10 +1495,8 @@ def scan_dex_queries(todo: list[str], found: dict, state: dict, now: float) -> d
                 else:
                     processed += 1
                     last_started_index = max(last_started_index, index)
-                    attempted_symbols.add(symbol)
                     if result is None:
                         lookup_failed += 1
-                        failed_symbols.append(symbol)
                     else:
                         found[symbol] = result
                         if not result:
@@ -2445,20 +1509,11 @@ def scan_dex_queries(todo: list[str], found: dict, state: dict, now: float) -> d
         # Executor tasks are dequeued in submission order; resume after the last query
         # that actually started so budget-deferred symbols are revisited next run.
         state["scan_cursor"] = todo[last_started_index]
-
-    # Retry transient provider failures before advancing through the wider universe.
-    # Keep retry items that were deferred by the time budget; remove only attempted
-    # items, and re-queue failures. Successful empty results use the normal no-DEX cache.
-    still_deferred_retries = [
-        symbol for symbol in previous_retry_queue if symbol not in attempted_symbols
-    ]
-    state["dex_retry_queue"] = list(dict.fromkeys(failed_symbols + still_deferred_retries))
     metrics = {
         "dex_queries_planned": len(todo),
         "dex_results_processed": processed,
         "dex_queries_succeeded": processed - lookup_failed,
         "dex_lookup_failures": lookup_failed,
-        "dex_retry_queue": len(state["dex_retry_queue"]),
         "dex_queries_deferred": deferred,
         "dex_unprocessed": deferred,
         "elapsed_seconds": round(time.monotonic() - started_at, 3),
@@ -2467,58 +1522,13 @@ def scan_dex_queries(todo: list[str], found: dict, state: dict, now: float) -> d
     return metrics
 
 
-def coincarp_dex_universe(
-    cex_symbols: set[str],
-    coincarp_symbols: set[str],
-    bingx_listing_symbols: list[str],
-) -> tuple[list[str], list[str]]:
-    """Build the DEX search set and watch-only CoinCarp symbols.
-
-    Watch-only discoveries may be searched for DEX pools, but are not added
-    to the CEX market universe used for route construction and alerting.
-    """
-    cex = {_coincarp_symbol(symbol) for symbol in cex_symbols}
-    cex.discard("")
-    discovered = {_coincarp_symbol(symbol) for symbol in coincarp_symbols}
-    discovered.discard("")
-    bingx_priority = [
-        _coincarp_symbol(symbol) for symbol in bingx_listing_symbols
-        if _coincarp_symbol(symbol) in cex
-    ]
-    watch_only = sorted(discovered - cex)
-    cex_universe = sorted(cex)
-    ordered = list(dict.fromkeys(
-        bingx_priority + sorted(discovered & cex) + watch_only + cex_universe
-    ))
-    eligible = [
-        symbol for symbol in ordered
-        if symbol not in cex or (CG_READY and symbol in CG_SYMBOLS)
-    ]
-    return eligible, watch_only
-
-
 def main() -> None:
     global BINGX_NETWORKS, COINCARP_ADDR
     if ccxt is None: print("ccxt missing: pip install ccxt",file=sys.stderr); sys.exit(1)
     run_started=time.monotonic()
     state=load_state(); state.setdefault("cool",{}); state.setdefault("nodex",{})
-    now=time.time()
-    bingx_announcement_alerts, bingx_listing_symbols = fetch_bingx_announcements(state)
-    official_announcement_alerts, official_listing_symbols = fetch_official_announcements(state)
-    bingx_announcement_alerts.extend(official_announcement_alerts)
-    bingx_listing_symbols = sorted(set(bingx_listing_symbols) | set(official_listing_symbols))
-    cex_started=time.monotonic()
+    now=time.time(); cex_started=time.monotonic()
     books,exchanges,currencies=fetch_exchange_batch(EXCHANGES)
-    triangle_leads = triangular_ticker_leads(
-        books, QUOTES, FEES, TRIANGULAR_MIN_NET_PCT, TRIANGULAR_MAX_LEADS
-    ) if TRIANGULAR_ENABLED else []
-    print("triangular_ticker_discovery:", json.dumps({
-        "enabled": TRIANGULAR_ENABLED, "leads": len(triangle_leads),
-        "minimum_ticker_net_pct": TRIANGULAR_MIN_NET_PCT,
-        "classification": "ticker_lead_unconfirmed",
-    }, sort_keys=True), flush=True)
-    cex_market_listing_symbols, cex_market_change_alerts = track_cex_market_changes(state, exchanges)
-    bingx_listing_symbols = sorted(set(bingx_listing_symbols) | set(cex_market_listing_symbols))
     cex_elapsed=time.monotonic()-cex_started
     print("cex_diagnostics:",json.dumps(CEX_DIAGNOSTICS,ensure_ascii=False,sort_keys=True))
     if not books: print("no active CEX spot markets found",file=sys.stderr); sys.exit(1)
@@ -2537,50 +1547,17 @@ def main() -> None:
     if MAX_SYMBOLS: symbols=symbols[:MAX_SYMBOLS]
     cex_symbols = {split_multiplier(s)[0] for s in symbols}
     coincarp_symbols, COINCARP_ADDR = load_coincarp(state, cex_symbols)
-    dexscreener_symbols = load_dexscreener_discovery(state)
-    geckoterminal_symbols = load_geckoterminal_discovery(state)
-    birdeye_symbols = load_birdeye_discovery(state)
-    arbitragescanner_symbols = load_arbitragescanner_discovery(state)
-    genesis_symbols = load_genesis_discovery(state)
     identity_elapsed=time.monotonic()-identity_started
-    # CoinCarp and DexScreener feeds discover assets before CEX listing too.
-    # Neither feed creates an executable route without an active CEX market
-    # and verified contract identity.
-    # before they have a CEX market. These symbols never become executable
-    # routes by themselves; the route loop below still iterates active CEX
-    # markets and requires exact CoinGecko contract identity.
-    all_discovery_symbols = coincarp_symbols | dexscreener_symbols | geckoterminal_symbols | birdeye_symbols | arbitragescanner_symbols | genesis_symbols
-    dex_symbols, coincarp_watch_symbols = coincarp_dex_universe(
-        cex_symbols, all_discovery_symbols, bingx_listing_symbols
-    )
-    total_dex_symbols = len(dex_symbols)
-    # Keep strict identity gating for assets with an active CEX market. For
-    # watch-only assets, DEX discovery is informational and cannot emit a
-    # route alert; this lets the scanner notice pools before CEX listing.
-    print(
-        f"CoinCarp symbols={len(coincarp_symbols)}; "
-        f"DexScreener discovery symbols={len(dexscreener_symbols)}; "
-        f"GeckoTerminal discovery symbols={len(geckoterminal_symbols)}; "
-        f"Birdeye discovery symbols={len(birdeye_symbols)}; "
-        f"ArbitrageScanner API symbols={len(arbitragescanner_symbols)}; "
-        f"Genesis API symbols={len(genesis_symbols)}; "
-        f"combined watch-only symbols={len(coincarp_watch_symbols)}; "
-        f"DEX identity-eligible symbols={len(dex_symbols)}/{total_dex_symbols}; "
-        f"CoinGecko ready={CG_READY}",
-        flush=True,
-    )
+    # Prioritize CoinCarp-discovered assets that have a current CEX market; the
+    # existing CEX market universe remains authoritative for executable routes.
+    dex_symbols=list(dict.fromkeys(sorted(coincarp_symbols & cex_symbols) + [split_multiplier(s)[0] for s in symbols]))
+    total_dex_symbols=len(dex_symbols)
+    # Alerts already require CoinGecko contract identity. Do not spend limited
+    # DEX API requests on symbols that cannot pass the mandatory identity test.
+    dex_symbols=[s for s in dex_symbols if CG_READY and s in CG_SYMBOLS]
+    print(f"DEX identity-eligible symbols={len(dex_symbols)}/{total_dex_symbols}; CoinGecko ready={CG_READY}")
     ordered=_rotate(dex_symbols,str(state.get("scan_cursor","")))
-    retry_queue = [
-        str(s) for s in state.get("dex_retry_queue", [])
-        if str(s) in set(dex_symbols)
-    ]
-    retry_set = set(retry_queue)
-    regular_todo = [
-        s for s in ordered
-        if s not in retry_set and now-num(state["nodex"].get(s,0))>NEG_CACHE_H*3600
-    ]
-    # Provider failures are retried first; all other eligible symbols continue rotating.
-    todo = retry_queue + regular_todo
+    todo=[s for s in ordered if now-num(state["nodex"].get(s,0))>NEG_CACHE_H*3600]
     print(f"spot symbols={len(symbols)} DEX queries={len(todo)} chains={CHAINS}")
     found={s:{} for s in ordered}
     dex_started=time.monotonic()
@@ -2597,12 +1574,6 @@ def main() -> None:
         print(f"run time budget reached; {dex_metrics['dex_queries_deferred']} queries deferred")
 
     diag={"symbols":len(symbols),"coincarp_symbols":len(coincarp_symbols),
-        "coincarp_watch_symbols":len(coincarp_watch_symbols),
-        "dexscreener_discovery_symbols":len(dexscreener_symbols),
-        "geckoterminal_discovery_symbols":len(geckoterminal_symbols),
-        "birdeye_discovery_symbols":len(birdeye_symbols),
-        "arbitragescanner_discovery_symbols":len(arbitragescanner_symbols),
-        "coincarp_watch_pools_seen":sum(1 for symbol in coincarp_watch_symbols if found.get(symbol)),
         "coincarp_contracts":sum(len(addresses) for chains in COINCARP_ADDR.values() for addresses in chains.values()),
         **dex_metrics,"pools":0,"pool_filter_rejected":0,
         "ambiguous_rejected":0,"checked":0,"depth_rejected":0,"identity_rejected":0,
@@ -2620,15 +1591,6 @@ def main() -> None:
             if pool.get("ambiguous") and SKIP_AMBIGUOUS:
                 diag["ambiguous_rejected"]+=1;continue
             if not contract_is_verified(chain,pool["addr"],dex_symbol):diag["identity_rejected"]+=1;continue
-            if PRICE_SANITY_ENABLED:
-                sanity = compare_reference_price(
-                    chain, pool["addr"], pool["price"], PRICE_SANITY_MAX_DEVIATION_PCT,
-                    max_checks=PRICE_SANITY_MAX_CHECKS,
-                )
-                if sanity.get("known") and sanity.get("blocked"):
-                    diag["price_sanity_rejected"] = diag.get("price_sanity_rejected", 0) + 1
-                    continue
-                pool["price_sanity"] = sanity
             pool["risky"]=kind=="risky"; price=pool["price"]*mult; threshold=profit_threshold(pool["risky"])
             for ex,market_data in books.items():
                 quote=market_data.get(symbol)
@@ -2636,14 +1598,6 @@ def main() -> None:
                 _,_,_,exact,pair=quote
                 pool_routes.append((symbol,chain,pool,pool["risky"],price,threshold,ex,pair,exact))
                 orderbook_requests.setdefault(ex,set()).add(pair)
-    cex_routes=cex_cex_candidates(books)
-    for route in cex_routes:
-        orderbook_requests.setdefault(route["buy_exchange"],set()).add(route["buy_pair"])
-        orderbook_requests.setdefault(route["sell_exchange"],set()).add(route["sell_pair"])
-    print("cex_cex_pre_screen:",json.dumps({
-        "candidates":len(cex_routes),"enabled":CEX_CEX_ENABLED,
-        "minimum_ticker_net_pct":CEX_CEX_MIN_NET_PCT,
-    },sort_keys=True),flush=True)
     stage_timings["post_dex_pool_planning_seconds"]=round(time.monotonic()-plan_started,3)
     print("post_dex_pool_plan:",json.dumps({
         "pool_routes":len(pool_routes),
@@ -2679,56 +1633,9 @@ def main() -> None:
             if direction=="cex2dex" and ask<=0:continue
             preliminary=estimate_net(direction,ex,bid,ask,price,pool["liq"],risky,gas_cost(chain))
             if preliminary<threshold or preliminary<=0:continue
-            if TOKEN_SNIFFER_API_KEY and chain in TOKEN_SNIFFER_CHAIN_IDS:
-                ts_security = get_tokensniffer_security(chain, pool["addr"])
-                if not ts_security.get("known") or ts_security.get("blocked"):
-                    diag["tokensniffer_rejected"] = diag.get("tokensniffer_rejected", 0) + 1
-                    continue
-                pool["tokensniffer_security"] = ts_security
-            if HONEYPOT_ENABLED and chain in HONEYPOT_CHAIN_IDS:
-                hp_security = get_honeypot_security(chain, pool["addr"])
-                if not hp_security.get("known") or hp_security.get("blocked"):
-                    diag["honeypot_rejected"] = diag.get("honeypot_rejected", 0) + 1
-                    continue
-                pool["honeypot_security"] = hp_security
-            if chain == "bsc" and GOPLUS_ENABLED:
-                security = get_goplus_security(chain, pool["addr"])
-                if not security.get("known") or security.get("blocked"):
-                    diag["token_security_rejected"] = diag.get("token_security_rejected", 0) + 1
-                    continue
-                pool["goplus_security"] = security
             network=verify_network(ex,currencies.get(ex,{}),symbol,chain,direction,pool["addr"],ask)
             if network is None:diag["network_rejected"]+=1;continue
             candidates.append((preliminary,symbol,ex,chain,direction,bid,ask,exact,price,pool,risky,network,exchanges[ex],pair))
-    cex_confirmed=[]
-    cex_network_rejected = 0
-    for route in cex_routes:
-        key=f"cex-cex:{route['symbol']}:{route['buy_exchange']}:{route['sell_exchange']}"
-        if now-cool.get(key,0)<COOLDOWN_MIN*60:
-            continue
-        buy_depth=depth_cache.get((route["buy_exchange"],route["buy_pair"]))
-        sell_depth=depth_cache.get((route["sell_exchange"],route["sell_pair"]))
-        if not buy_depth or not sell_depth or num(buy_depth[1]) <= 0:
-            continue
-        # Sell the exact base quantity acquired with TRADE_SIZE quote currency.
-        base_amount=TRADE_SIZE/num(buy_depth[1])
-        sell_bid_vwap=orderbook_sell_vwap(
-            exchanges[route["sell_exchange"]],route["sell_pair"],base_amount
-        )
-        transfer = cex_cex_transfer_route(route, currencies, base_amount, num(sell_bid_vwap)) if sell_bid_vwap else None
-        if not transfer:
-            cex_network_rejected += 1
-            continue
-        route["transfer"] = transfer
-        net=cex_cex_confirmed_net(route,buy_depth,sell_bid_vwap,transfer)
-        if net is None or net < CEX_CEX_MIN_NET_PCT:
-            continue
-        cex_confirmed.append({"cool_key":key,"message":format_cex_cex_alert(route,net),"net_pct":net})
-        if len(cex_confirmed)>=MAX_ALERTS:
-            break
-    print("cex_cex_confirmation:",json.dumps({
-        "pre_screened":len(cex_routes),"confirmed":len(cex_confirmed),"network_rejected":cex_network_rejected,
-    },sort_keys=True),flush=True)
     diag["candidates"]=len(candidates)
     stage_timings["candidate_evaluation_seconds"]=round(time.monotonic()-candidate_started,3)
     print("candidate_screen_complete:",json.dumps({
@@ -2753,80 +1660,22 @@ def main() -> None:
     for row in confirmed:
         if row[1] not in by_coin or row[0]>by_coin[row[1]][0]:by_coin[row[1]]=row
     final=sorted(by_coin.values(),key=lambda row:-row[0])[:MAX_ALERTS]
-    triangle_cool = state.setdefault("triangle_cool", {})
-    triangle_alert_rows = select_triangular_alerts(
-        triangle_leads, triangle_cool, now,
-        cooldown_minutes=TRIANGULAR_ALERT_COOLDOWN_MIN,
-        limit=TRIANGULAR_ALERT_MAX,
-    ) if TRIANGULAR_ALERTS_ENABLED else []
-    diagnostic_due = (
-        TELEGRAM_DIAGNOSTICS_ENABLED
-        and now - num(state.get("telegram_diagnostic_at")) >= TELEGRAM_DIAGNOSTICS_INTERVAL_MIN * 60
-    )
-    diagnostic_message = format_scan_diagnostic(diag, CEX_DIAGNOSTICS) if diagnostic_due else ""
-    diag["triangular_alerts_selected"] = len(triangle_alert_rows)
-    diag["telegram_diagnostic_due"] = bool(diagnostic_due)
-    sent=0; triangles_sent=0; diagnostic_sent=0; telegram_items_sent=0
-    alert_started=time.monotonic()
-    if final or cex_confirmed or bingx_announcement_alerts or cex_market_change_alerts or triangle_alert_rows or diagnostic_message:
-        alerts=(
-            bingx_announcement_alerts + cex_market_change_alerts
-            + [format_alert(row) for row in final]
-            + [row["message"] for row in cex_confirmed]
-            + [row["message"] for row in triangle_alert_rows]
-            + ([diagnostic_message] if diagnostic_message else [])
-        )
+    sent=0; alert_started=time.monotonic()
+    if final:
+        alerts=[format_alert(row) for row in final]
         if send_alerts(alerts):
             for row in final:state["cool"][row[1]]=now
-            for row in cex_confirmed:state["cool"][row["cool_key"]]=now
-            for row in triangle_alert_rows:triangle_cool[row["key"]]=now
-            if diagnostic_message:state["telegram_diagnostic_at"]=now
-            sent=len(final)+len(cex_confirmed)+len(bingx_announcement_alerts)+len(cex_market_change_alerts)
-            triangles_sent=len(triangle_alert_rows)
-            diagnostic_sent=int(bool(diagnostic_message))
-            telegram_items_sent=len(alerts)
-    else:print("no new BingX listing/delisting notices or verified high-net opportunities")
+            sent=len(alerts)
+    else:print("no verified high-net opportunities")
     stage_timings["alert_delivery_seconds"]=round(time.monotonic()-alert_started,3)
-    # Persist scan outcomes and candidate history independently from transient runner logs.
-    try:
-        for row in final:
-            record_opportunity(SQLITE_LEDGER_PATH, "cex-dex", row[1], f"{row[3]}:{row[4]}", row[0], "confirmed")
-            if PAPER_TRADING_ENABLED:
-                record_paper_trade(SQLITE_LEDGER_PATH, "cex-dex", row[1], f"{row[3]}:{row[4]}", TRADE_SIZE, row[0])
-        for row in cex_confirmed:
-            record_opportunity(SQLITE_LEDGER_PATH, "cex-cex", "unknown", row["cool_key"], row.get("net_pct"), "confirmed")
-            if PAPER_TRADING_ENABLED and row.get("net_pct") is not None:
-                record_paper_trade(SQLITE_LEDGER_PATH, "cex-cex", "unknown", row["cool_key"], TRADE_SIZE, row["net_pct"])
-        for row in triangle_alert_rows:
-            record_opportunity(SQLITE_LEDGER_PATH, "triangular", "multi-asset", row["key"], None, "preliminary")
-        record_scan(SQLITE_LEDGER_PATH, diag)
-        handled = poll_commands(
-            TG_TOKEN, TG_CHAT, state, SQLITE_LEDGER_PATH,
-            lambda url, **kwargs: requests.get(url, **kwargs),
-            lambda message: send_alerts([message]),
-        )
-        if handled:
-            print(f"telegram_commands_handled: {handled}", flush=True)
-    except Exception as exc:
-        print(f"sqlite_ledger_or_telegram_command_error: {failure_label(exc)}", file=sys.stderr)
-    diag["cex_cex_candidates"]=len(cex_routes); diag["cex_cex_confirmed"]=len(cex_confirmed)
-    diag["triangular_ticker_leads"]=len(triangle_leads)
-    diag["bingx_announcement_alerts"]=len(bingx_announcement_alerts)
-    diag["bingx_listing_priority_symbols"]=len(bingx_listing_symbols)
-    diag["low_liquidity_pools_seen"]=sum(1 for rows in found.values() for pool in rows.values() if num(pool.get("liq"))<10000)
-    diag["alerts_selected"]=len(final)+len(cex_confirmed)+len(bingx_announcement_alerts)+len(cex_market_change_alerts)
-    diag["alerts_sent"]=sent
-    diag["triangular_alerts_sent"]=triangles_sent
-    diag["diagnostic_messages_sent"]=diagnostic_sent
-    diag["telegram_items_sent"]=telegram_items_sent
+    diag["alerts_selected"]=len(final); diag["alerts_sent"]=sent
     state["cool"]={k:v for k,v in state["cool"].items() if now-num(v)<86400}
-    state["triangle_cool"]={k:v for k,v in state.get("triangle_cool",{}).items() if now-num(v)<86400}
     state["nodex"]={k:v for k,v in state["nodex"].items() if now-num(v)<NEG_CACHE_H*3600}
     state_started=time.monotonic(); save_state(state)
     stage_timings["state_save_seconds"]=round(time.monotonic()-state_started,3)
     stage_timings["total_elapsed_seconds"]=round(time.monotonic()-run_started,3)
     diag["stage_timings_seconds"]=stage_timings
     print("scan_diagnostics:",json.dumps(diag,ensure_ascii=False,sort_keys=True))
-    print(f"done: {sent} alerts sent")
+    print(f"done: {sent} verified route alerts")
 
 if __name__=="__main__":main()

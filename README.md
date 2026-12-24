@@ -4,13 +4,13 @@
 
 ## كيف يقرر إرسال التنبيه؟
 
-1. يجمع أسواق التداول الفوري وبيانات الأسعار من منصات CEX المهيأة، ويضيف CoinCarp كمصدر اكتشاف تكميلي إلى المصادر الموجودة.
+1. يجمع أسواق التداول الفوري وبيانات الأسعار من منصات CEX المهيأة (مع استبعاد Gate.io قسرياً)، ويضيف CoinCarp كمصدر اكتشاف تكميلي إلى المصادر الموجودة.
 2. يبحث عن مجمعات DEX عبر DexScreener، ويستخدم عناوين CoinGecko وCoinCarp عند الحاجة للبحث بعنوان العقد.
 3. لا يعتمد المرشح إلا إذا تطابق عنوان العقد ورمز العملة مع سجل CoinGecko.
 4. يطلب عرضاً قابلاً للتنفيذ من KyberSwap على شبكات EVM أو عرضاً للقراءة فقط من Jupiter على Solana، ثم يتحقق من دفتر أوامر CEX وعمقه لحجم الصفقة.
 5. يحسب صافي العائد بعد الرسوم وتكاليف الشبكة والانزلاق، ويرسل فقط الفرص التي تجتاز حد الربح وتأكيد التنفيذ. تتضمن رسالة Telegram العملة ومكان الشراء والبيع والشبكة والعقد.
 
-تم ضبط فلاتر السيولة والحجم وعدد المعاملات والعمر على صفر حتى لا تُستبعد العملات منخفضة السيولة أو التداول من مرحلة الاكتشاف، بما في ذلك عملات الميم. يقرأ CoinCarp صفحات أكبر الرابحين/الخاسرين وتصنيف الميم كمصدر اكتشاف إضافي. تُقسّم صفحات تصنيف الميم إلى دفعات متتابعة محفوظة في الحالة (20 صفحة كحد أقصى لكل دورة افتراضياً)، حتى لا تحتكر عملية الاكتشاف وقت الماسح؛ وتُدمج النتائج المرحلية ولا تُهمل العملات المؤجلة. هذا لا يعني أن كل عملة ستنتج فرصة قابلة للتنفيذ: تظل مطابقة هوية العقد، ووجود عرض DEX فعلي، وعمق دفتر أوامر CEX لكامل حجم الصفقة، وصافي ربح مؤكد بعد الرسوم والانزلاق شروطاً إلزامية. تبقى عتبة صافي الربح للميم 8% مع انزلاق إضافي 2% لتقليل التنبيهات الوهمية.
+تُطبّق افتراضياً عتبات جودة قابلة للضبط: سيولة DEX لا تقل عن 10,000 دولار، وحجم DEX خلال 24 ساعة لا يقل عن 25,000 دولار، وحجم CEX لا يقل عن 25,000 دولار، و30 معاملة على الأقل. في وضع الميم: سيولة 20,000 دولار، وحجم 50,000 دولار، و100 معاملة، وعمر 72 ساعة. يمكن تغيير هذه الحدود من متغيرات GitHub Actions؛ خفضها يزيد التغطية لكنه قد يرفع الضوضاء والمخاطر. تظل هوية العقد وعرض DEX الفعلي وعمق دفتر CEX شروطاً إلزامية. في وضع الميم الحالي، العمر الأدنى للمجمع 72 ساعة، وصافي الربح الأدنى 8%، ويُضاف هامش انزلاق 2%.
 
 ## التشغيل والاختبارات
 
@@ -20,17 +20,11 @@ python -m unittest discover -s tests -v
 python arb_run.py
 ```
 
-يتطلب التشغيل الفعلي `TELEGRAM_TOKEN` و`TELEGRAM_CHAT_ID` لإرسال التنبيهات. يمكن ضبط المنصات والشبكات وحجم الصفقة والرسوم عبر متغيرات البيئة وإعدادات مستودع GitHub. مفاتيح API الاختيارية تُحفظ كأسرار في إعدادات GitHub Actions، لا في الملفات.
+يتطلب التشغيل الفعلي `TELEGRAM_TOKEN` و`TELEGRAM_CHAT_ID` لإرسال التنبيهات. تُستبعد Gate.io حتى لو بقيت ضمن متغير EXCHANGES قديم. يمكن ضبط بقية المنصات والشبكات وحجم الصفقة والرسوم عبر متغيرات البيئة وإعدادات مستودع GitHub. مفاتيح API الاختيارية تُحفظ كأسرار في إعدادات GitHub Actions، لا في الملفات.
 
-يستخدم CCXT مجمع اتصالات HTTP بسعة تصل إلى 64 اتصالاً قابلاً لإعادة الاستخدام، من دون رفع التزامن بين طلبات كل منصة. يعتمد مراقب الإدراج والحذف على تصنيف Spot الصريح نفسه المستخدم في الماسح، ويرفض الأسواق المشتقة أو ذات النوع غير المعروف. تُستخدم بيانات ticker ذات نافذة 24 ساعة المتحركة عبر `rolling=True` في Binance spot فقط؛ تبقى بقية منصات CEX على واجهاتها الحالية. مفتاح Jupiter `JUPITER_API_KEY` اختياري ويُمرر من سر GitHub Actions عند توفره.
+يستخدم CCXT مجمع اتصالات HTTP بسعة تصل إلى 64 اتصالاً قابلاً لإعادة الاستخدام، من دون رفع التزامن بين طلبات كل منصة. تُستخدم بيانات ticker ذات نافذة 24 ساعة المتحركة عبر `rolling=True` في Binance spot فقط؛ تبقى بقية منصات CEX على واجهاتها الحالية. مفتاح Jupiter `JUPITER_API_KEY` اختياري ويُمرر من سر GitHub Actions عند توفره.
 
 `ORDERBOOK_DEPTH` يحدد عدد مستويات دفتر الأوامر التي تُفحص (الافتراضي 100، والحد البرمجي 500؛ محول LBank يقيّده إلى 200). تُجزّأ دفعات Telegram الطويلة تلقائياً إلى رسائل ضمن الحد الآمن.
-
-## مسح الأربيتراج بين منصات CEX
-
-يعمل مسار إضافي للقراءة فقط على مقارنة السعر بين منصات CEX المهيأة، بشرط أن يكون زوج التداول بنفس عملة التسعير. تُرتّب المرشحات أولياً بعد رسوم المنصتين، ثم يُفحص دفتر الشراء للحجم المحدد، ويُطلب عمق بيع يغطي **كمية العملة نفسها** التي أمكن شراؤها. لا يُرسل التنبيه إلا بعد هذا الفحص واحتساب الرسوم والتكلفة الثابتة المقدّرة.
-
-الإعدادات الاختيارية: `CEX_CEX_ENABLED=1`، و`CEX_CEX_MIN_NET_PCT=0.5`، و`CEX_CEX_MAX_PAIRS=60`. تنبيهات CEX–CEX توضح أن أرصدة الحسابات وحالة الإيداع والسحب والتحويل غير مؤكدة؛ لا تعني قابلية التحويل ولا تنفذ أي صفقة.
 
 ## تشغيل GitHub Actions
 
@@ -44,7 +38,7 @@ python arb_run.py
 
 - الحدود الافتراضية تقلل المجمعات الضعيفة، لكنها لا تضمن الربحية أو إمكانية التحويل بين المنصات.
 - لا تُرسل فرصة إلا بعد تأكيد عرض DEX وعمق دفتر CEX للحجم المحدد وبعد احتساب الرسوم والانزلاق والتكاليف المعروفة.
-- تُفحص حالة الإيداع/السحب من بيانات الشبكات التي تعلنها المنصة عندما تكون متاحة، مع مطابقة العقد/عنوان mint واشتراط أن تكون الحالة صريحة ومفتوحة. إذا لم توفر المنصة بيانات موثوقة أو لم تتطابق الهوية، تُرفض المطابقة عند `REQUIRE_CONFIRMED_NETWORK=1`. على Solana يُستخدم عنوان mint نفسه، ولا تُقبل حالة مجهولة.
+- حالة إيداع/سحب CEX لا تزال غير مؤكدة افتراضياً؛ يجب التحقق منها يدوياً قبل أي تحويل.
 - لا تضع مفاتيح API في المستودع؛ استخدم GitHub Actions Secrets، ويفضّل مفاتيح قراءة فقط عند الحاجة.
 
 ## ملاحظات تشغيلية
@@ -54,118 +48,6 @@ python arb_run.py
 - عند غياب بيانات حجم أو سيولة من المصدر لا تُستخدم قيمة بديلة كحد أدنى؛ يظل اختبار التنفيذ الفعلي إلزامياً.
 
 
-## وكيل الذكاء الاصطناعي الاختياري (OpenRouter)
+## سياسة المنصات
 
-أضيفت طبقة مراجعة استشارية بعد انتهاء محرك التحقق الحتمي من الفرص. تستخدم OpenRouter Auto Router افتراضياً، ويمكن تغيير النموذج عبر `OPENROUTER_MODEL`.
-
-- أضف `OPENROUTER_API_KEY` إلى GitHub Actions Secrets لتفعيل المراجعة.
-- `AI_REVIEW_ENABLED=0` يعطّل المراجعة؛ وعند غياب المفتاح يستمر الماسح كما كان.
-- يراجع الوكيل التنبيهات المؤهلة فقط، ولا يجلب أسعاراً ولا يحسب الربح ولا يغيّر ترتيب/أهلية الفرص ولا ينفذ تداولاً.
-- عند تعطل المزود أو رجوع استجابة غير صالحة، تُرسل التنبيهات الأصلية دون تعديل.
-- أضف المفتاح من Settings → Secrets and variables → Actions → New repository secret. لا تضعه في ملفات المستودع.
-
-اختبارات الطبقة: `python -m unittest discover -s tests -p 'test_ai_review.py' -v`.
-
-
-## Exchange exclusion
-Gate.io (CCXT IDs `gate` and `gateio`) is explicitly disabled in the scanner. It is filtered even if the repository-level `EXCHANGES` variable still contains it, and Gate fee variables are no longer passed by the workflow. No Gate.io market scanning or Gate.io opportunity alerts should be produced by this version.
-
-
-## MEV Intelligence Observer (optional, read-only)
-
-An additional workflow `.github/workflows/mev-observer.yml` watches pending EVM transaction hashes
-when explicitly enabled and configured with trusted WebSocket and HTTPS RPC providers. It classifies
-a small set of common DEX swap and Aave flash-loan selectors as **unverified leads**, estimates a
-rough gas ceiling in the native asset, and can send Telegram alerts. It includes a read-only
-`eth_call` / `eth_estimateGas` helper for explicitly supplied candidate calldata.
-
-This observer does not calculate guaranteed backrun profit, build or submit flash-loan bundles,
-sign transactions, or perform sandwich/front-running. It is not an automated MEV trading bot.
-Solana's existing Jupiter quote path remains unchanged; this EVM mempool observer does not claim
-to monitor Solana's private/validator-side transaction flow.
-
-Configure repository Actions secrets `MEV_WSS_URLS_JSON` and `MEV_RPC_URLS_JSON`, optionally
-`MEV_ROUTER_ADDRESSES_JSON`, and retain the existing Telegram secrets. See [MEV_README.md](MEV_README.md)
-for setup, limitations, and tests. The observer is disabled when endpoints are absent.
-
-
-## مصادر الأربيتراج الخارجية (إضافية وليست مرجع تنفيذ)
-
-### Genesis Arbitrage API
-- أضيف موصل قراءة فقط لنقطتي `/arbitrage/spot-spot` و`/arbitrage/dex-spot`؛ الأخيرة قد تتطلب خطة Pro/Max.
-- أضف سر GitHub Actions باسم `GENESIS_API_KEY`، ويمكن تعطيل DEX عبر `GENESIS_DEX_ENABLED=0`. لا تضع المفتاح داخل الكود.
-- تُستخدم النتائج لاكتشاف الرموز فقط. تُرفض أي إشارة يظهر فيها Gate/Gate.io في أي طرف، ثم يعيد الماسح التحقق من هوية العقد والسوق ودفتر الأوامر وعرض DEX وصافي التكاليف. لا تُعامل نسبة السبريد الخارجية كربح مضمون.
-- تُخزّن قائمة الرموز مؤقتاً وفق `GENESIS_CACHE_TTL_SECONDS` (الافتراضي 300 ثانية، والحد الأدنى 60 ثانية). أخطاء 403/429/503 لا توقف الماسح.
-
-### ArbitrageScanner API
-الموصل الموجود سابقاً يستعمل `ARBITRAGESCANNER_API_KEY` ويستورد فرص spot-spot كرموز مراقبة فقط. لا يُسمح لبيانات المزود بتجاوز فحوص الماسح الداخلية أو فلتر Gate.
-
-### المصادر الأخرى من القائمة
-- **P2P.Army:** واجهة API العامة التي أمكن التحقق منها تخص بيانات P2P/أسعار الصرف، ولم يتأكد أنها توفر إشارات DEX–CEX. لذلك لم نربط endpoint غير مناسب.
-- **SpreadScan:** يعرض مقارنة الأسعار والسيولة والرسوم وحالة التحويل، لكن لم نعثر على توثيق API عام موثوق. يلزم API أو webhook رسمي من المزود قبل ربطه.
-- **BJF Crypto Arbitrage Scanner المجاني:** تطبيق Windows مستقل؛ لم يُعلن عن API للنسخة المجانية. يستخدم للمقارنة اليدوية فقط، ولا يجري البوت كشطاً لواجهة التطبيق أو هندسة عكسية له.
-- **CexDexSpreadScanner Telegram:** إشارات القناة تُعامل كمصدر بشري غير موثوق فقط. لا يجري تسجيل دخول userbot أو قراءة جلسات خاصة؛ يلزم Bot API مع صلاحية قانونية/إدارية للقناة أو webhook رسمي. وتُرفض إشارات Gate حتى عند إدخالها مستقبلاً.
-
-لا توجد مفاتيح Genesis أو ArbitrageScanner داخل المستودع. من دون مفاتيح API صالحة سيستمر البوت بمصادره الحالية دون توقف، ولن تظهر نتائج هذين المزودين. هذه الموصلات لا تنفذ أوامر تداول أو تحويلات.
-
-
-## BSC token-security screening (GoPlus)
-
-Inspired by the public research approach documented in [arbincept/bsc-arbitrage-scanner](https://github.com/arbincept/bsc-arbitrage-scanner) (MIT; no source code copied), this bot now performs a separate GoPlus security check for BSC contracts before confirming a BSC CEX–DEX candidate.
-
-- Requires a complete GoPlus response for honeypot, cannot-sell-all, blacklist, buy-tax and sell-tax fields; missing/partial data is treated as unknown and rejected, not as a clean token.
-- Rejects honeypot/blacklisted/cannot-sell-all tokens and tokens whose reported buy or sell tax exceeds `GOPLUS_MAX_TAX_PCT` (default 10%).
-- Applies buy tax plus transfer tax to the DEX→CEX quantity, and transfer tax plus sell tax to the CEX→DEX quote quantity.
-- Results are cached in-process for `GOPLUS_CACHE_TTL_SECONDS` (default 3600 seconds).
-- Controlled by `GOPLUS_ENABLED` (default `1`). Set to `0` only if you deliberately want to disable this additional BSC security gate. An optional GoPlus access token can be stored as the GitHub Actions secret `GOPLUS_ACCESS_TOKEN`.
-
-This is a conservative provider-based screen, not an audit or guarantee that a token is safe. Provider outages/partial responses can reduce BSC alerts because unknown contracts fail closed.
-
-## External repository review notes
-
-- `KVasquesMoviaUTN/cex-dex-arbitrage-challenge`: MIT-licensed Go design with block-triggered updates, worker-pool backpressure, decimal arithmetic, CEX order-book depth and Uniswap Quoter simulation. Useful architecture reference; not copied into this Python bot.
-- `ericeric0101/DexCex_bot`: broad discovery workflow and contract-address cross-checking are useful ideas. No repository license was found during review, and the checked-in source contains a credential-like Graph endpoint URL; do not reuse that credential or copy its source without permission. Its live mode requires exchange and wallet secrets, so this bot remains read-only.
-- `LinUxTo5re/all_in_one_code_4_all_exchanges-cex-dex`: README explicitly says the repository is no longer maintained; no license file was found. Not imported.
-- `arbincept/bsc-arbitrage-scanner`: MIT-licensed BSC/Kyber/GoPlus/DexScreener research scanner. Its published code treats missing GoPlus data as zero tax/clean and does not reject unknown liquidity; this bot deliberately uses stricter fail-closed handling instead.
-- `almienava/crypto-arbitrage-scanner`: README describes the Arbitradar hosted product, AI confidence claims and future API/webhook roadmap; no verifiable source-level feed interface was identified. Not scraped or treated as a data API.
-- `BitMorphX/crypto_arbitrage_tracker_alert`: Apache-2.0 ticker-price demo limited to top-50 assets and Binance/Coinbase/Kraken; it compares spot ticker prices without order-book VWAP, transfer status, DEX routes or full cost accounting. Its alert logic is not suitable as an arbitrage confirmation engine.
-
-
-## تكامل منظومة وكلاء الذكاء الاصطناعي (قراءة فقط)
-
-أضيف ملف `agent_ecosystem.py` لتوثيق القدرات والتكاملات الممكنة بطريقة صريحة وآمنة. شغّله عبر:
-
-```bash
-python agent_ecosystem.py
-python -m unittest discover -s tests -v
-```
-
-**الموصلات المتاحة بالفعل عبر CCXT في الماسح عند وجود المنصة في `EXCHANGES`:**
-- OKX وBinance وKraken وBingX: بيانات الأسواق ودفاتر الأوامر ضمن خط المسح الحالي؛ لا حاجة إلى تشغيل Agent Trade Kit/CLI منفصل لتكرار نفس جلب البيانات.
-- OKX Agent Trade Kit وBinance Agent Skills وKraken CLI وBingX AI: مسجلة كخيارات تكامل أصلية، لكن لم تُثبت حزمها ولا تُربط مفاتيحها. لا يتم استدعاء أدواتها التجارية.
-
-**طبقة الوكيل وأطر العمل:**
-- OpenRouter AI advisory الحالي هو طبقة المراجعة الاختيارية بعد التحقق الحتمي؛ لا يكتشف الأسعار ولا يقرر أهلية الفرصة.
-- ElizaOS وOlas وVirtuals وGriffain وWayfinder مسجلة كأطر/خدمات خارجية للدراسة؛ لم يتم تضمين runtimes الخاصة بها في عملية Python أو تشغيل وكلاء مستقلين منها.
-
-**المنصات التجارية ومشاريع GitHub:**
-- ArbitrageScanner يبقى موصلاً اختيارياً عبر مفتاحه إذا كانت واجهة الحساب والخطة تدعمها. SuperBots وPionex وCryptohopper وHaasOnline وBitsgap و3Commas مسجلة كمنتجات خارجية غير متصلة؛ لا توجد مفاتيح أو عقود API مفترضة.
-- مستودعات GitHub المذكورة مسجلة كمراجع فقط. Freqtrade/FreqAI وJesse مراجع للبحث والاختبار الخلفي، وليسا محرك تنفيذ داخل هذا الماسح.
-- لا ننسخ كوداً غير مرخص أو غير مدقق، ولا نستورد مفاتيح أو إعدادات من مستودعات عامة.
-
-**حدود الأمان:** لا أوامر شراء/بيع، لا توقيع معاملات، لا سحب أو تحويل أموال. Gate.io مستبعد من قائمة المنصات حتى لو ظهر ضمن متغير البيئة. لا يعني إدراج اسم خدمة أنها متصلة بحساب أو أن API الخاص بها مفعّل.
-
-
-## اكتشاف الأربيتراج الثلاثي (Ticker leads)
-
-أضيف ماسح قراءة فقط لدورات Spot ثلاثية داخل المنصة نفسها (مثل USDT → أصل A → أصل B → USDT). يستخدم أفضل bid/ask المتاحين ويخصم رسوم المنصة التقديرية لكل ساق، ثم يسجل عدد المسارات المرشحة في سجل التشغيل. هذه **إشارات أولية فقط** وليست فرصاً قابلة للتنفيذ: لا تُرسل إلى Telegram ولا تدخل في عدد الفرص المؤكدة لأنها لم تخضع بعد لاختبار عمق دفتر الأوامر لكل ساق، وحدود حجم الصفقة، وتوفر الأرصدة.
-
-الإعدادات: `TRIANGULAR_ENABLED=1`، `TRIANGULAR_MIN_NET_PCT=0.2`، `TRIANGULAR_MAX_LEADS=100`. يمكن تعطيل الاكتشاف بوضع `TRIANGULAR_ENABLED=0`. لا يضيف هذا المسار أي تداول أو تحويل تلقائي.
-
-
-## OpenOcean read-only quote provider (optional)
-- Added a quote-only adapter for OpenOcean V4 on Ethereum, BNB Chain, Base, Polygon, Arbitrum, Optimism, Avalanche and Linea.
-- When enabled, the scanner compares validated OpenOcean output with KyberSwap and uses the higher quoted output for its existing order-book, fee, network-cost and profit checks.
-- It calls only `/quote`; it never requests `/swap` or transaction calldata. No signing, approval, transaction or transfer capability is added.
-- Disabled by default in GitHub Actions (`OPENOCEAN_ENABLED=0`) until the operator deliberately enables it after checking API availability and rate limits. Jupiter remains the Solana quote provider.
-- OpenOcean quote API reference: https://docs.openocean.finance/docs/overview/fetching-quote
+Gate.io مستبعدة افتراضياً وممنوعة برمجياً حتى إذا احتوى إعداد EXCHANGES القديم عليها. المنصات الافتراضية: BingX وBinance وBybit وOKX وKuCoin وLBank وKraken وCoinbase. لا يعني وجود المنصة في القائمة ضمان نجاح اتصالها أو توفر كل أسواقها.

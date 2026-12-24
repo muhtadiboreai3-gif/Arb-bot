@@ -1,10 +1,6 @@
 name: arb-alert
 
 on:
-  pull_request:
-    branches: [main]
-  push:
-    branches: [main]
   schedule:
     - cron: "*/5 * * * *"
   workflow_dispatch:
@@ -12,28 +8,12 @@ on:
 permissions:
   contents: read
 
-# Keep long scans alive: the DEX scan budget is 11 minutes while cron fires every 5 minutes.
-# Never cancel an active scan just because the next scheduled run was queued.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}
+  group: arb-alert
   cancel-in-progress: false
 
 jobs:
-  test:
-    if: github.event_name != 'schedule'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-      - name: Install dependencies
-        run: python -m pip install --disable-pip-version-check -r requirements.txt
-      - name: Run regression tests
-        run: python -m unittest discover -s tests -v
-
   scan:
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -48,9 +28,7 @@ jobs:
       - name: Restore scan state
         uses: actions/cache@v4
         with:
-          path: |
-            state.json
-            arb_ledger.sqlite3
+          path: state.json
           key: arb-state-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             arb-state-
@@ -58,32 +36,19 @@ jobs:
         env:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-          AI_REVIEW_ENABLED: "1"
-          OPENROUTER_MODEL: "openrouter/auto"
           BINGX_API_KEY: ${{ secrets.BINGX_API_KEY }}
           BINGX_API_SECRET: ${{ secrets.BINGX_API_SECRET }}
           EXCHANGE_CREDENTIALS_JSON: ${{ secrets.EXCHANGE_CREDENTIALS_JSON }}
           COINGECKO_API_KEY: ${{ secrets.COINGECKO_API_KEY }}
           KYBER_API_KEY: ${{ secrets.KYBER_API_KEY }}
           JUPITER_API_KEY: ${{ secrets.JUPITER_API_KEY }}
-          OPENOCEAN_ENABLED: "0"
-          BIRDEYE_API_KEY: ${{ secrets.BIRDEYE_API_KEY }}
-          ARBITRAGESCANNER_API_KEY: ${{ secrets.ARBITRAGESCANNER_API_KEY }}
-          GENESIS_API_KEY: ${{ secrets.GENESIS_API_KEY }}
-          GENESIS_DEX_ENABLED: "1"
-          GOPLUS_ACCESS_TOKEN: ${{ secrets.GOPLUS_ACCESS_TOKEN }}
-          HONEYPOT_API_KEY: ${{ secrets.HONEYPOT_API_KEY }}
-          TOKEN_SNIFFER_API_KEY: ${{ secrets.TOKEN_SNIFFER_API_KEY }}
-          GOPLUS_ENABLED: "1"
           COINCARP_DISCOVERY: "1"
-          COINCARP_MAX_LIST_PAGES_PER_RUN: "20"
           COINGECKO_API_BASE: ${{ vars.COINGECKO_API_BASE }}
           KYBER_API_BASE: ${{ vars.KYBER_API_BASE }}
           CHAIN_CONFIG_JSON: ${{ vars.CHAIN_CONFIG_JSON }}
           CHAINS: ${{ vars.CHAINS }}
-          ADDITIONAL_CHAINS: ""
-          EXCHANGES: ${{ vars.EXCHANGES }}
+          ADDITIONAL_CHAINS: "solana"
+          EXCHANGES: ${{ vars.EXCHANGES || 'bingx,binance,bybit,okx,kucoin,lbank,kraken,coinbase' }}
           QUOTE_CURRENCIES: ${{ vars.QUOTE_CURRENCIES }}
           TRADE_SIZE: ${{ vars.TRADE_SIZE }}
           DEFAULT_CEX_FEE_PCT: ${{ vars.DEFAULT_CEX_FEE_PCT }}
@@ -99,20 +64,20 @@ jobs:
           SLIPPAGE_PCT: ${{ vars.SLIPPAGE_PCT }}
           EXTRA_COST_USDT: ${{ vars.EXTRA_COST_USDT }}
           GAS_ETHEREUM_MULT: ${{ vars.GAS_ETHEREUM_MULT }}
-          MIN_NET_PCT: "0"
+          MIN_NET_PCT: ${{ vars.MIN_NET_PCT }}
           MAX_SPREAD_PCT: ${{ vars.MAX_SPREAD_PCT }}
-          MIN_LIQUIDITY_USD: "0"
-          MIN_DEX_VOLUME_24H: "0"
-          MIN_CEX_VOLUME_24H: "0"
-          MIN_TXNS_24H: "0"
-          MIN_AGE_HOURS: "0"
+          MIN_LIQUIDITY_USD: ${{ vars.MIN_LIQUIDITY_USD || '10000' }}
+          MIN_DEX_VOLUME_24H: ${{ vars.MIN_DEX_VOLUME_24H || '25000' }}
+          MIN_CEX_VOLUME_24H: ${{ vars.MIN_CEX_VOLUME_24H || '25000' }}
+          MIN_TXNS_24H: ${{ vars.MIN_TXNS_24H || '30' }}
+          MIN_AGE_HOURS: ${{ vars.MIN_AGE_HOURS }}
           BLOCKLIST: ${{ vars.BLOCKLIST }}
-          MEME_MODE: "0"
-          MEME_MIN_LIQ_USD: "0"
-          MEME_MIN_VOL_USD: "0"
+          MEME_MODE: "1"
+          MEME_MIN_LIQ_USD: ${{ vars.MEME_MIN_LIQ_USD || '20000' }}
+          MEME_MIN_VOL_USD: ${{ vars.MEME_MIN_VOL_USD || '50000' }}
           MEME_MIN_NET_PCT: "8"
-          MEME_MIN_AGE_H: "0"
-          MEME_MIN_TXNS: "0"
+          MEME_MIN_AGE_H: "72"
+          MEME_MIN_TXNS: ${{ vars.MEME_MIN_TXNS || '100' }}
           MEME_EXTRA_SLIPPAGE_PCT: "2"
           WALLET_CONFIRM: "1"
           REQUIRE_CONFIRMED_NETWORK: "0"

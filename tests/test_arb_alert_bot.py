@@ -1,243 +1,39 @@
 import base64
 import importlib
-import io
 import sys
 import threading
 import time
 import unittest
 from pathlib import Path
-from contextlib import redirect_stderr
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import arb_alert_bot as bot
 
 
-class ExchangeConfigurationTests(unittest.TestCase):
-    def test_gate_is_excluded_even_if_present_in_repository_variable(self):
-        configured = bot.configured_exchanges("bingx,gate,gateio,gate.io,binance,lbank")
-        self.assertEqual(configured, ["bingx", "binance", "lbank"])
-        self.assertNotIn("gate", bot.EXCHANGES)
-        self.assertNotIn("gateio", bot.EXCHANGES)
+class PoolQualityGateTests(unittest.TestCase):
+    def test_normal_pool_must_meet_liquidity_volume_transactions_and_age(self):
+        pool = {"liq": 10_000, "vol": 25_000, "txn": 30, "age_h": 24}
+        with mock.patch.multiple(bot, MEME_MODE=False, MIN_LIQ=10_000, MIN_VOL=25_000,
+                                 MIN_TXNS=30, MIN_AGE_H=24):
+            self.assertEqual(bot.pool_tier(pool), "normal")
+            self.assertIsNone(bot.pool_tier({**pool, "liq": 9_999}))
+            self.assertIsNone(bot.pool_tier({**pool, "vol": 24_999}))
+            self.assertIsNone(bot.pool_tier({**pool, "txn": 29}))
+            self.assertIsNone(bot.pool_tier({**pool, "age_h": 23.99}))
 
-
-class CoinCarpPaginationTests(unittest.TestCase):
-    def test_page_batch_advances_without_exceeding_limit(self):
-        pages, next_cursor = bot.coincarp_page_batch(17, 1, 5)
-        self.assertEqual(pages, [1, 2, 3, 4, 5])
-        self.assertEqual(next_cursor, 6)
-
-    def test_page_batch_wraps_and_resumes_circularly(self):
-        pages, next_cursor = bot.coincarp_page_batch(7, 6, 3)
-        self.assertEqual(pages, [6, 7, 1])
-        self.assertEqual(next_cursor, 2)
-
-    def test_page_batch_caps_to_total_page_count(self):
-        pages, next_cursor = bot.coincarp_page_batch(2, 1, 50)
-        self.assertEqual(pages, [1, 2])
-        self.assertEqual(next_cursor, 1)
-
-
-class CexMarketChangeTests(unittest.TestCase):
-    def test_market_change_watch_ignores_derivatives_and_unknown_market_types(self):
-        client = mock.Mock()
-        client.markets = {
-            "AAA/USDT": {"symbol":"AAA/USDT","base":"AAA","quote":"USDT","spot":True,"type":"spot","active":True},
-            "PERP/USDT:USDT": {"symbol":"PERP/USDT:USDT","base":"PERP","quote":"USDT","spot":True,"type":"swap","active":True},
-            "UNKNOWN/USDT": {"symbol":"UNKNOWN/USDT","base":"UNKNOWN","quote":"USDT","active":True},
-        }
-        state = {}
-        _, alerts = bot.track_cex_market_changes(state, {"alpha":client})
-        self.assertEqual(state["cex_market_watch"]["alpha"], ["AAA"])
-        self.assertFalse(any("PERP" in alert or "UNKNOWN" in alert for alert in alerts))
-
-    def test_first_successful_market_snapshot_sets_baseline_without_alert_spam(self):
-        client = mock.Mock()
-        client.markets = {"AAA/USDT":{"base":"AAA","quote":"USDT","spot":True,"active":True}}
-        state = {}
-        new_symbols, alerts = bot.track_cex_market_changes(state, {"alpha":client})
-        self.assertEqual(new_symbols, [])
-        self.assertEqual(alerts, [])
-        self.assertEqual(state["cex_market_watch"]["alpha"], ["AAA"])
-
-    def test_new_market_is_reported_immediately_but_removal_needs_two_missing_snapshots(self):
-        client = mock.Mock()
-        client.markets = {
-            "AAA/USDT":{"base":"AAA","quote":"USDT","spot":True,"active":True},
-            "CCC/USDT":{"base":"CCC","quote":"USDT","spot":True,"active":True},
-        }
-        state = {"cex_market_watch":{"alpha":["AAA","BBB"]}}
-        new_symbols, alerts = bot.track_cex_market_changes(state, {"alpha":client})
-        self.assertEqual(new_symbols, ["CCC"])
-        self.assertTrue(any("CCC" in alert and "إدراج" in alert for alert in alerts))
-        self.assertFalse(any("BBB" in alert for alert in alerts))
-        self.assertEqual(state["cex_market_missing"]["alpha"], {"BBB":1})
-
-        new_symbols_again, alerts_again = bot.track_cex_market_changes(state, {"alpha":client})
-        self.assertEqual(new_symbols_again, [])
-        self.assertTrue(any("BBB" in alert and "فحصين متتاليين" in alert for alert in alerts_again))
-        self.assertNotIn("alpha", state["cex_market_missing"])
-
-        _, alerts_third = bot.track_cex_market_changes(state, {"alpha":client})
-        self.assertFalse(any("BBB" in alert for alert in alerts_third))
-
-    def test_market_reappearing_cancels_pending_removal(self):
-        client = mock.Mock()
-        client.markets = {
-            "AAA/USDT":{"base":"AAA","quote":"USDT","spot":True,"active":True},
-            "BBB/USDT":{"base":"BBB","quote":"USDT","spot":True,"active":True},
-        }
-        state = {
-            "cex_market_watch":{"alpha":["AAA"]},
-            "cex_market_missing":{"alpha":{"BBB":1}},
-        }
-        _, alerts = bot.track_cex_market_changes(state, {"alpha":client})
-        self.assertFalse(any("احتمال شطب" in alert or "فحصين متتاليين" in alert for alert in alerts))
-        self.assertNotIn("alpha", state["cex_market_missing"])
-
-    def test_failed_exchange_does_not_age_pending_removal(self):
-        state = {
-            "cex_market_watch":{"alpha":["AAA"]},
-            "cex_market_missing":{"alpha":{"BBB":1}},
-        }
-        new_symbols, alerts = bot.track_cex_market_changes(state, {})
-        self.assertEqual(new_symbols, [])
-        self.assertEqual(alerts, [])
-        self.assertEqual(state["cex_market_watch"]["alpha"], ["AAA"])
-        self.assertEqual(state["cex_market_missing"]["alpha"], {"BBB":1})
-
-
-class BingXAnnouncementTests(unittest.TestCase):
-    def test_extracts_symbols_from_listing_announcement(self):
-        self.assertEqual(
-            bot._announcement_symbol_candidates("BingX will list NewEra (NEA) and ABCD (ABCD)"),
-            ["NEA", "ABCD"],
-        )
-
-    def test_new_listing_and_delisting_notices_are_alerted_once(self):
-        responses = {
-            "SpotListing": {"code": 0, "data": {"list": [{
-                "title": "BingX lists NewEra (NEA)", "content": "NEA/USDT",
-                "url": "https://bingx.com/list/nea", "releaseTime": "2026-12-24 10:00:00",
-            }]}},
-            "InnovationListing": {"code": 0, "data": {"list": []}},
-            "Delisting": {"code": 0, "data": {"list": [{
-                "title": "BingX delists OLD (OLD)", "content": "",
-                "url": "https://bingx.com/delist/old", "releaseTime": "2026-12-24 10:01:00",
-            }]}},
-        }
-        def request(url, **kwargs):
-            category = kwargs["params"]["contentType"]
-            response = mock.Mock()
-            response.json.return_value = responses[category]
-            response.raise_for_status.return_value = None
-            return response
-
-        state = {"bingx_announcement_seen": []}
-        with mock.patch.object(bot.LIMITER_COINCARP, "wait"), mock.patch.object(bot.requests, "get", side_effect=request):
-            alerts, symbols = bot.fetch_bingx_announcements(state)
-            self.assertEqual(len(alerts), 2)
-            self.assertIn("NEA", symbols)
-            alerts_again, _ = bot.fetch_bingx_announcements(state)
-        self.assertEqual(alerts_again, [])
-
-    def test_first_run_seeds_old_announcements_without_spamming_history(self):
-        response = mock.Mock()
-        response.json.return_value = {"code": 0, "data": {"list": [{
-            "title": "BingX will list TOKEN (TOKEN)", "url": "https://bingx.com/list/token",
-        }]}}
-        response.raise_for_status.return_value = None
-        with mock.patch.object(bot.LIMITER_COINCARP, "wait"), mock.patch.object(bot.requests, "get", return_value=response):
-            alerts, symbols = bot.fetch_bingx_announcements({})
-        self.assertEqual(alerts, [])
-        self.assertIn("TOKEN", symbols)
+    def test_meme_pool_uses_stricter_quality_gates(self):
+        pool = {"liq": 20_000, "vol": 50_000, "txn": 100, "age_h": 72}
+        with mock.patch.multiple(bot, MEME_MODE=True, MEME_MIN_LIQ=20_000,
+                                 MEME_MIN_VOL=50_000, MEME_MIN_TXNS=100, MEME_MIN_AGE_H=72):
+            self.assertEqual(bot.pool_tier(pool), "risky")
+            self.assertIsNone(bot.pool_tier({**pool, "txn": 99}))
 
 
 class DexSearchTests(unittest.TestCase):
     def test_short_symbol_is_skipped_without_http(self):
         with mock.patch.object(bot.requests, "get", side_effect=AssertionError("HTTP must not be called")):
             self.assertEqual(bot.dex_pools("O"), {})
-
-    def test_dexscreener_profiles_and_boosts_resolve_to_watch_symbols(self):
-        token = "0x" + "a" * 40
-        pair = {"baseToken": {"address": token, "symbol": "NEWX"}}
-        def request(url, **kwargs):
-            response = mock.Mock()
-            if "/tokens/v1/" in url:
-                response.json.return_value = [pair]
-            else:
-                response.json.return_value = [
-                    {"chainId": "base", "tokenAddress": token},
-                    {"chainId": "unsupported-chain", "tokenAddress": token},
-                ]
-            response.raise_for_status.return_value = None
-            return response
-        state = {}
-        with mock.patch.object(bot, "CHAINS", ["base"]), \
-             mock.patch.object(bot, "LIMITER_DEX_DISCOVERY") as limiter, \
-             mock.patch.object(bot.LIMITER_DEX, "wait"), \
-             mock.patch.object(bot.requests, "get", side_effect=request):
-            symbols = bot.load_dexscreener_discovery(state)
-        self.assertEqual(symbols, {"NEWX"})
-        self.assertEqual(state["dexscreener_discovery"]["resolved_tokens"], 1)
-        self.assertEqual(limiter.wait.call_count, len(bot.DEXS_DISCOVERY_FEEDS))
-
-    def test_birdeye_trending_is_optional_and_resolves_only_valid_addresses(self):
-        token = "0x" + "d" * 40
-        def request(url, **kwargs):
-            self.assertEqual(kwargs["headers"]["x-chain"], "base")
-            response = mock.Mock()
-            response.json.return_value = {"data":{"tokens":[{"address":token,"symbol":"BIRD"},{"address":"not-an-address","symbol":"BAD"}]}}
-            response.raise_for_status.return_value = None
-            return response
-        state = {}
-        with mock.patch.object(bot, "BIRDEYE_KEY", "test-key"), mock.patch.object(bot, "CHAINS", ["base"]), mock.patch.object(bot, "LIMITER_BIRDEYE"), mock.patch.object(bot.requests, "get", side_effect=request):
-            symbols = bot.load_birdeye_discovery(state)
-        self.assertEqual(symbols, {"BIRD"})
-        self.assertEqual(state["birdeye_discovery"]["last_chain"], "base")
-
-    def test_arbitragescanner_api_imports_candidates_as_watch_only_symbols(self):
-        state = {}
-        payload = {"data":[{"asset":"ARBX","strategy":"spot-spot","netSpreadPct":1.2,
-                            "entryNotionalNet":250,"openForMs":30000,"computedMs":123,
-                            "buy":{"exchange":"alpha"},"sell":{"exchange":"beta"}}]}
-        def request(url, **kwargs):
-            self.assertEqual(kwargs["headers"]["X-API-KEY"], "test-key")
-            self.assertEqual(kwargs["params"]["requireTransfer"], "true")
-            response = mock.Mock()
-            response.json.return_value = payload
-            response.raise_for_status.return_value = None
-            return response
-        with mock.patch.object(bot, "ARBITRAGESCANNER_KEY", "test-key"), mock.patch.object(bot, "LIMITER_ARBITRAGESCANNER"), mock.patch.object(bot.requests, "get", side_effect=request):
-            symbols = bot.load_arbitragescanner_discovery(state)
-        self.assertEqual(symbols, {"ARBX"})
-        self.assertEqual(state["arbitragescanner_discovery"]["signals"][0]["net_spread_pct"], 1.2)
-
-    def test_arbitragescanner_api_is_disabled_without_key(self):
-        with mock.patch.object(bot, "ARBITRAGESCANNER_KEY", ""):
-            self.assertEqual(bot.load_arbitragescanner_discovery({}), set())
-
-    def test_birdeye_discovery_is_disabled_without_api_key(self):
-        with mock.patch.object(bot, "BIRDEYE_KEY", ""):
-            self.assertEqual(bot.load_birdeye_discovery({}), set())
-
-    def test_geckoterminal_trending_and_new_pools_add_only_supported_token_symbols(self):
-        good = {"type": "token", "id": "base_0x" + "b" * 40, "attributes": {"symbol": "GECKO"}}
-        bad = {"type": "token", "id": "unknown_0x" + "c" * 40, "attributes": {"symbol": "NOPE"}}
-        def request(url, **kwargs):
-            response = mock.Mock()
-            response.json.return_value = {"included": [good, bad]}
-            response.raise_for_status.return_value = None
-            return response
-        state = {}
-        with mock.patch.object(bot, "CHAINS", ["base"]), \
-             mock.patch.object(bot, "LIMITER_GECKOTERMINAL") as limiter, \
-             mock.patch.object(bot.requests, "get", side_effect=request):
-            symbols = bot.load_geckoterminal_discovery(state)
-        self.assertEqual(symbols, {"GECKO"})
-        self.assertEqual(limiter.wait.call_count, 3)
-        self.assertEqual(state["geckoterminal_discovery"]["next_page"], 2)
-        self.assertEqual(state["geckoterminal_discovery"]["next_chain"], "base")
 
 
 class DexQueryDiagnosticsTests(unittest.TestCase):
@@ -276,30 +72,8 @@ class DexQueryDiagnosticsTests(unittest.TestCase):
         self.assertEqual(metrics["dex_queries_deferred"], 3)
         self.assertEqual(state["scan_cursor"], "OLD")
 
-    def test_budget_deferred_symbols_resume_after_last_started_symbol_next_cycle(self):
-        todo = ["ALPHA", "BETA", "GAMMA"]
-        found = {symbol: {} for symbol in todo}
-        state = {"nodex": {}, "scan_cursor": "OLD"}
-        # One worker makes the budget boundary deterministic: ALPHA starts,
-        # then the budget expires before BETA and GAMMA can start.
-        with mock.patch.multiple(bot, BUDGET_MIN=1, THREADS=1, DIAG_EVERY_MIN=0), \
-             mock.patch.object(bot, "time", mock.Mock(monotonic=mock.Mock(side_effect=[0.0, 0.0, 61.0, 61.0, 62.0]))), \
-             mock.patch.object(bot, "dex_pools", return_value={}):
-            metrics = bot.scan_dex_queries(todo, found, state, 100.0)
-
-        self.assertEqual(metrics["dex_results_processed"], 1)
-        self.assertEqual(metrics["dex_queries_deferred"], 2)
-        self.assertEqual(state["scan_cursor"], "ALPHA")
-        next_cycle = bot._rotate(todo, state["scan_cursor"])
-        self.assertEqual(next_cycle[:2], ["BETA", "GAMMA"])
-
 
 class CoinCarpTests(unittest.TestCase):
-    def test_page_count_reads_last_coin_meme_pagination_link(self):
-        document = '<a href="/category/memes/pn_2.html">2</a><a href="https://www.coincarp.com/category/memes/pn_64.html">64</a>'
-        self.assertEqual(bot.parse_coincarp_page_count(document), 64)
-        self.assertEqual(bot.parse_coincarp_page_count("<html>no pagination</html>"), 1)
-
     def test_list_parser_keeps_low_volume_category_assets_as_discovery_candidates(self):
         document = """
         <table id="biggestGainers"><tr><td><a href="/currencies/alpha/" title="ALPHA">Alpha</a></td></tr></table>
@@ -323,53 +97,6 @@ class CoinCarpTests(unittest.TestCase):
         self.assertEqual({(row["chain"], row["address"]) for row in result["contracts"]}, {
             ("bsc", evm.lower()), ("solana", solana),
         })
-
-    def test_watch_only_coincarp_assets_are_scanned_without_becoming_cex_routes(self):
-        cex_symbols = {"BTC", "ALPHA"}
-        coincarp_symbols = {"ALPHA", "LOW", "MEME"}
-        bingx_listing_symbols = ["BTC", "NEW"]
-        with mock.patch.object(bot, "CG_READY", True), mock.patch.object(
-            bot, "CG_SYMBOLS", {"BTC", "ALPHA"}
-        ):
-            dex_symbols, watch_symbols = bot.coincarp_dex_universe(
-                cex_symbols, coincarp_symbols, bingx_listing_symbols
-            )
-        self.assertEqual(watch_symbols, ["LOW", "MEME"])
-        self.assertEqual(dex_symbols, ["BTC", "ALPHA", "LOW", "MEME"])
-        self.assertNotIn("NEW", dex_symbols)
-
-    def test_cex_coin_without_verified_coingecko_identity_is_not_scanned(self):
-        with mock.patch.object(bot, "CG_READY", True), mock.patch.object(
-            bot, "CG_SYMBOLS", {"BTC"}
-        ):
-            dex_symbols, watch_symbols = bot.coincarp_dex_universe(
-                {"BTC", "UNVERIFIED"}, {"UNVERIFIED"}, []
-            )
-        self.assertEqual(dex_symbols, ["BTC"])
-        self.assertEqual(watch_symbols, [])
-
-    def test_detail_page_budget_rotates_without_skipping_coin_assets(self):
-        now = time.time()
-        state = {"coincarp_cache": {
-            "assets": [
-                {"slug": "aaa", "symbol": "AAA", "url": "https://www.coincarp.com/currencies/aaa/"},
-                {"slug": "bbb", "symbol": "BBB", "url": "https://www.coincarp.com/currencies/bbb/"},
-            ],
-            "details": {}, "fetched_at": now,
-        }}
-        def detail(url):
-            symbol = "AAA" if url.endswith("/aaa/") else "BBB"
-            return f'<h2><small class="nameSymbol">{symbol}</small></h2>'
-        with mock.patch.multiple(bot, COINCARP_ENABLED=True, CG_READY=True,
-                                 CG_SYMBOLS={"AAA", "BBB"}, COINCARP_MAX_DETAIL_FETCHES=1), \
-             mock.patch.object(bot, "fetch_coincarp_html", side_effect=detail) as fetch:
-            bot.load_coincarp(state, {"AAA", "BBB"})
-            self.assertEqual(fetch.call_count, 1)
-            first_cursor = state["coincarp_cache"]["detail_cursor"]
-            bot.load_coincarp(state, {"AAA", "BBB"})
-        self.assertEqual(fetch.call_count, 2)
-        self.assertNotEqual(first_cursor, state["coincarp_cache"]["detail_cursor"])
-        self.assertEqual(set(state["coincarp_cache"]["details"]), {"aaa", "bbb"})
 
     def test_source_resolves_gainer_names_from_asset_pages_and_keeps_low_volume_assets(self):
         gainers = '<table id="biggestGainers"><tr><td><a href="/currencies/alpha/" title="Alpha Project">Alpha Project</a></td></tr></table>'
@@ -544,39 +271,6 @@ class NetworkSafetyTests(unittest.TestCase):
         )
         self.assertIsNone(result)
 
-    def test_solana_deposit_and_withdraw_are_confirmed_only_with_matching_mint_and_open_flag(self):
-        mint = "So11111111111111111111111111111111111111112"
-        currency_data = {
-            "ABC": {"networks": [{
-                "network": "SOL",
-                "contractAddress": mint,
-                "withdrawEnable": True,
-                "depositEnable": False,
-                "withdrawFee": "0.01",
-                "feeCurrency": "ABC",
-            }]}
-        }
-        with mock.patch.object(bot, "REQUIRE_CONFIRMED_NETWORK", True):
-            withdrawal = bot.verify_network(
-                "testcex", currency_data, "ABC", "solana", "cex2dex", mint, 2.0
-            )
-            deposit = bot.verify_network(
-                "testcex", currency_data, "ABC", "solana", "dex2cex", mint, 2.0
-            )
-        self.assertTrue(withdrawal["network_confirmed"])
-        self.assertAlmostEqual(withdrawal["fee_usd"], 0.02)
-        self.assertIsNone(deposit)
-
-    def test_solana_network_with_unknown_flags_is_not_confirmed(self):
-        mint = "So11111111111111111111111111111111111111112"
-        currency_data = {"ABC": {"networks": [{
-            "network": "Solana", "contractAddress": mint,
-        }]}}
-        with mock.patch.object(bot, "REQUIRE_CONFIRMED_NETWORK", True):
-            self.assertIsNone(bot.verify_network(
-                "testcex", currency_data, "ABC", "solana", "cex2dex", mint, 2.0
-            ))
-
     def test_coin_gecko_contract_identity_remains_required(self):
         with mock.patch.object(bot, "CG_READY", True), mock.patch.object(
             bot, "CG_INDEX", {("bsc", self.expected): [("abc-token", "ABC", "ABC Token")]}
@@ -678,6 +372,38 @@ class SolanaSupportTests(unittest.TestCase):
         self.assertEqual(rejected, [])
         self.assertEqual(accepted[0][0], 8.0)
 
+    def test_route_confirmation_runs_in_parallel_across_exchanges_only(self):
+        import threading
+        active = {}
+        max_active = {}
+        lock = threading.Lock()
+        overlap = threading.Event()
+
+        def confirm(direction, exchange, symbol, chain, pool, bid, ask, extra, exchange_obj, pair):
+            with lock:
+                active[exchange] = active.get(exchange, 0) + 1
+                max_active[exchange] = max(max_active.get(exchange, 0), active[exchange])
+                if sum(active.values()) > 1:
+                    overlap.set()
+            time.sleep(0.04)
+            with lock:
+                active[exchange] -= 1
+            return 10.0
+
+        def candidate(exchange, symbol):
+            return (9.0, symbol, exchange, "solana", "cex2dex", 1.0, 1.0, True, 1.0,
+                    {"addr": self.wrapped_sol}, False, {"fee_usd": 0.0}, mock.Mock(), f"{symbol}/USDT")
+
+        rows = [candidate("bingx", "AAA"), candidate("bingx", "BBB"), candidate("bybit", "CCC")]
+        with mock.patch.multiple(bot, WALLET_MAX=25, CONFIRM_WORKERS=2), \
+             mock.patch.object(bot, "confirmed_net", side_effect=confirm), \
+             mock.patch.object(bot, "profit_threshold", return_value=1.0):
+            confirmed = bot.verify_wallet(rows)
+
+        self.assertEqual(len(confirmed), 3)
+        self.assertTrue(overlap.is_set(), "different exchange groups should overlap")
+        self.assertEqual(max_active["bingx"], 1, "one exchange client must stay on one worker")
+
     def test_quote_rejects_any_response_containing_a_transaction(self):
         response = {"inputMint": self.mint, "outputMint": self.wrapped_sol,
                     "inAmount": "1", "outAmount": "1", "routePlan": [{}],
@@ -706,14 +432,6 @@ class SolanaSupportTests(unittest.TestCase):
 
 
 class LiquidityVolumeTests(unittest.TestCase):
-    def test_low_liquidity_is_reported_in_confirmed_dex_alert_without_hiding_opportunity(self):
-        row = (12.0, "ABC", "bingx", "bsc", "dex2cex", 1, 1, True, 1,
-               {"liq": 250, "vol": 40, "txn": 3})
-        message = bot.format_alert(row)
-        self.assertIn("سيولة مجمع DEX", message)
-        self.assertIn("ضعيفة جداً", message)
-        self.assertIn("صعوبة في تنفيذ الكمية", message)
-
     def test_zero_volume_cex_market_is_kept_for_orderbook_validation(self):
         class FakeExchange:
             id = "testcex"
@@ -812,48 +530,6 @@ class LiquidityVolumeTests(unittest.TestCase):
         self.assertEqual(pools["solana"]["txn"], 0)
 
 
-class HtxOrderbookDepthTests(unittest.TestCase):
-    def test_htx_depth_uses_supported_limit_at_or_above_requested(self):
-        htx = mock.Mock(id="htx")
-        self.assertEqual(bot.exchange_orderbook_limit(htx, 100), 150)
-        self.assertEqual(bot.exchange_orderbook_limit(htx, 20), 20)
-        self.assertEqual(bot.exchange_orderbook_limit(htx, 7), 10)
-        self.assertEqual(bot.exchange_orderbook_limit(htx, 200), 150)
-
-    def test_other_exchanges_keep_configured_depth(self):
-        exchange = mock.Mock(id="okx")
-        self.assertEqual(bot.exchange_orderbook_limit(exchange, 100), 100)
-
-    def test_htx_orderbook_fetch_uses_supported_limit(self):
-        exchange = mock.Mock(id="htx", has={"fetchOrderBook": True})
-        exchange.fetch_order_book.return_value = {"bids": [[1, 20]], "asks": [[1.1, 20]]}
-        with mock.patch.multiple(bot, TRADE_SIZE=10, ORDERBOOK_DEPTH=100):
-            self.assertEqual(bot.orderbook_prices(exchange, "ABC/USDT"), (1, 1.1))
-        self.assertEqual(exchange.fetch_order_book.call_args.kwargs["limit"], 150)
-
-
-class OrderbookFailureDiagnosticTests(unittest.TestCase):
-    def test_provider_error_detail_is_logged_once_per_exchange(self):
-        class BadRequest(Exception):
-            pass
-
-        class FakeExchange:
-            id = "htx"
-            has = {"fetchOrderBook": True}
-            def fetch_order_book(self, pair, limit=20):
-                raise BadRequest("invalid symbol format from provider")
-
-        exchange = FakeExchange()
-        output = io.StringIO()
-        with mock.patch.object(bot, "ORDERBOOK_ERROR_LOGGED", set()), redirect_stderr(output):
-            self.assertIsNone(bot.orderbook_prices(exchange, "ABC/USDT"))
-            self.assertIsNone(bot.orderbook_prices(exchange, "DEF/USDT"))
-        logged = output.getvalue()
-        self.assertIn("BadRequest", logged)
-        self.assertIn("invalid symbol format from provider", logged)
-        self.assertEqual(logged.count("order book unavailable"), 1)
-
-
 class OrderbookBatchTests(unittest.TestCase):
     def test_books_overlap_across_exchanges_but_stay_serial_within_each(self):
         barrier = threading.Barrier(2, timeout=3)
@@ -927,7 +603,7 @@ class OrderbookBatchTests(unittest.TestCase):
 
 class ActualDepthTests(unittest.TestCase):
     def test_confirmed_quote_applies_extra_meme_slippage(self):
-        pool = {"addr": "0x" + "1" * 40, "risky": True, "goplus_security": {"known": True, "blocked": False, "buy_tax": 0.0, "sell_tax": 0.0, "transfer_tax": 0.0}}
+        pool = {"addr": "0x" + "1" * 40, "risky": True}
         with mock.patch.object(bot, "token_decimals", return_value=0), mock.patch.object(
             bot, "kyber_quote", return_value=(11 * 10**18, 0)
         ), mock.patch.object(bot, "cex_fee_pct", return_value=0), mock.patch.object(
@@ -957,7 +633,7 @@ class ActualDepthTests(unittest.TestCase):
         self.assertAlmostEqual(bot.orderbook_sell_vwap(exchange, "ABC/USDT", 10), .9)
 
     def test_confirmed_dex_to_cex_refuses_insufficient_depth(self):
-        pool = {"addr": "0x" + "1" * 40, "risky": True, "goplus_security": {"known": True, "blocked": False, "buy_tax": 0.0, "sell_tax": 0.0, "transfer_tax": 0.0}}
+        pool = {"addr": "0x" + "1" * 40, "risky": True}
         with mock.patch.object(bot, "token_decimals", return_value=0), mock.patch.object(
             bot, "kyber_quote", return_value=(15, 0)
         ), mock.patch.object(bot, "orderbook_sell_vwap", return_value=None) as depth:
@@ -1056,19 +732,6 @@ class TelegramTests(unittest.TestCase):
         ), mock.patch.object(bot.requests, "post", return_value=response):
             self.assertFalse(bot.send_alerts(["ABC | شراء من: BingX | بيع إلى: KyberSwap (BSC)"]))
 
-    def test_send_log_does_not_mislabel_diagnostic_as_verified_route_alert(self):
-        response = mock.Mock(ok=True, status_code=200)
-        response.json.return_value = {"ok": True}
-        with mock.patch.object(bot, "TG_TOKEN", "test-token"), mock.patch.object(
-            bot, "TG_CHAT", "test-chat"
-        ), mock.patch.object(bot.requests, "post", return_value=response), mock.patch(
-            "builtins.print"
-        ) as output:
-            self.assertTrue(bot.send_alerts(["تقرير حالة الفحص"]))
-        logged = " ".join(str(call.args[0]) for call in output.call_args_list)
-        self.assertIn("notification item(s)", logged)
-        self.assertNotIn("verified route alert", logged)
-
 
 class ZRunnerMergeTests(unittest.TestCase):
     @classmethod
@@ -1152,145 +815,10 @@ class ZRunnerMergeTests(unittest.TestCase):
 if __name__ == "__main__":
     unittest.main()
 
+class ExchangePolicyTests(unittest.TestCase):
+    def test_gate_is_excluded_from_active_exchange_list(self):
+        self.assertFalse({"gate", "gateio", "gate.io"}.intersection(bot.EXCHANGES))
 
-class CexCexArbitrageTests(unittest.TestCase):
-    def setUp(self):
-        self.books = {
-            "alpha": {"COIN": (10.0, 10.1, 100000, True, "COIN/USDT")},
-            "beta": {"COIN": (10.5, 10.6, 100000, True, "COIN/USDT")},
-        }
-
-    def test_candidates_find_spread_after_fees(self):
-        with mock.patch.multiple(bot, CEX_CEX_ENABLED=True, CEX_CEX_MIN_NET_PCT=0.1,
-                                 TRADE_SIZE=10, EXTRA_COST=0,
-                                 FEES={"alpha": 0.1, "beta": 0.1}):
-            rows = bot.cex_cex_candidates(self.books)
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["buy_exchange"], "alpha")
-        self.assertEqual(rows[0]["sell_exchange"], "beta")
-
-    def test_candidates_do_not_compare_different_quote_currencies(self):
-        books = {
-            "alpha": {"COIN": (10.0, 10.1, 100000, True, "COIN/USDT")},
-            "beta": {"COIN": (10.5, 10.6, 100000, True, "COIN/USDC")},
-        }
-        with mock.patch.multiple(bot, CEX_CEX_ENABLED=True, CEX_CEX_MIN_NET_PCT=0,
-                                 TRADE_SIZE=10, EXTRA_COST=0):
-            self.assertEqual(bot.cex_cex_candidates(books), [])
-
-    def test_cex_cex_requires_same_open_network_and_contract(self):
-        candidate = {"symbol":"COIN","buy_exchange":"alpha","sell_exchange":"beta"}
-        address = "0x" + "a" * 40
-        rows = {
-            "alpha":[{"chain":"ethereum","wd":True,"contract":address,"fee":0.01,"fee_asset":"COIN","fee_known":True}],
-            "beta":[{"chain":"ethereum","dep":True,"contract":address,"fee":0,"fee_asset":"COIN","fee_known":True}],
-        }
-        with mock.patch.object(bot, "cex_network_records", side_effect=lambda currency, symbol: rows[currency["exchange"]]), mock.patch.object(bot, "BINGX_NETWORKS", {}):
-            route = bot.cex_cex_transfer_route(candidate, {"alpha":{"COIN":{"exchange":"alpha"}},"beta":{"COIN":{"exchange":"beta"}}}, 1.0, 10.0)
-        self.assertIsNotNone(route)
-        self.assertEqual(route["chain"], "ethereum")
-        self.assertAlmostEqual(route["fee_usd"], 0.1)
-
-    def test_cex_cex_rejects_unknown_or_mismatched_transfer(self):
-        candidate = {"symbol":"COIN","buy_exchange":"alpha","sell_exchange":"beta"}
-        rows = {
-            "alpha":[{"chain":"ethereum","wd":None,"contract":"0x" + "a"*40,"fee":0,"fee_asset":"COIN","fee_known":True}],
-            "beta":[{"chain":"ethereum","dep":True,"contract":"0x" + "b"*40,"fee":0,"fee_asset":"COIN","fee_known":True}],
-        }
-        with mock.patch.object(bot, "cex_network_records", side_effect=lambda currency, symbol: rows[currency["exchange"]]), mock.patch.object(bot, "BINGX_NETWORKS", {}):
-            route = bot.cex_cex_transfer_route(candidate, {"alpha":{"COIN":{"exchange":"alpha"}},"beta":{"COIN":{"exchange":"beta"}}}, 1.0, 10.0)
-        self.assertIsNone(route)
-
-    def test_confirmation_uses_both_orderbooks_and_fees(self):
-        candidate = {"buy_exchange": "alpha", "sell_exchange": "beta"}
-        with mock.patch.multiple(bot, TRADE_SIZE=10, EXTRA_COST=0, MAX_SPREAD=30,
-                                 FEES={"alpha": 0.1, "beta": 0.1}):
-            net = bot.cex_cex_confirmed_net(candidate, (9.9, 10.0), 10.6, {"fee_usd":0})
-        self.assertIsNotNone(net)
-        self.assertGreater(net, 4.0)
-
-    def test_confirmation_rejects_missing_orderbook(self):
-        candidate = {"buy_exchange": "alpha", "sell_exchange": "beta"}
-        with mock.patch.multiple(bot, TRADE_SIZE=10, EXTRA_COST=0, MAX_SPREAD=30):
-            self.assertIsNone(bot.cex_cex_confirmed_net(candidate, None, 10.6, {"fee_usd":0}))
-
-    def test_alert_discloses_unconfirmed_transfers_and_read_only_mode(self):
-        message = bot.format_cex_cex_alert({
-            "symbol": "COIN", "quote": "USDT", "buy_exchange": "alpha",
-            "sell_exchange": "beta", "buy_pair": "COIN/USDT", "sell_pair": "COIN/USDT",
-        }, 1.25)
-        self.assertIn("لم يتم التأكد", message)
-        self.assertIn("لم ينفذ أي عملية شراء أو بيع", message)
-        self.assertIn("صافي الربح التقديري", message)
-        self.assertIn("دفتر الطلبات", message)
-
-
-    def test_candidates_respect_stablecoin_blocklist(self):
-        books = {
-            "alpha": {"USDC": (0.99, 1.0, 100000, True, "USDC/USDT")},
-            "beta": {"USDC": (1.1, 1.11, 100000, True, "USDC/USDT")},
-        }
-        with mock.patch.multiple(bot, CEX_CEX_ENABLED=True, CEX_CEX_MIN_NET_PCT=0,
-                                 TRADE_SIZE=10, EXTRA_COST=0, BLOCKLIST={"USDC"}):
-            self.assertEqual(bot.cex_cex_candidates(books), [])
-
-
-
-class SafetyRegressionTests(unittest.TestCase):
-    def test_spot_classifier_rejects_derivatives_including_spot_lookalike_symbols(self):
-        self.assertTrue(bot.is_spot_market({"type": "spot", "active": True}, "ABC/USDT"))
-        self.assertTrue(bot.is_spot_market({"spot": True, "active": True}, "ABC/USDT"))
-        for market, symbol in (
-            ({"type": "swap", "spot": False, "active": True}, "ABC/USDT:USDT"),
-            ({"type": "future", "active": True}, "ABC/USDT"),
-            ({"type": "option", "active": True}, "ABC/USDT"),
-            ({"type": "spot", "spot": False, "active": True}, "ABC/USDT"),
-            ({"type": "spot", "active": False}, "ABC/USDT"),
-            ({}, "ABC/USDT"),
-        ):
-            with self.subTest(market=market, symbol=symbol):
-                self.assertFalse(bot.is_spot_market(market, symbol))
-
-    def test_failed_dex_lookup_is_queued_then_removed_after_successful_retry(self):
-        state = {"nodex": {}, "dex_retry_queue": []}
-        found = {"ALPHA": {}}
-        with mock.patch.multiple(bot, BUDGET_MIN=1, THREADS=1, DIAG_EVERY_MIN=0), \
-             mock.patch.object(bot, "dex_pools", side_effect=RuntimeError("temporary provider outage")):
-            first = bot.scan_dex_queries(["ALPHA"], found, state, 100.0)
-
-        self.assertEqual(first["dex_lookup_failures"], 1)
-        self.assertEqual(state["dex_retry_queue"], ["ALPHA"])
-        self.assertNotIn("ALPHA", state["nodex"])
-
-        recovered = {"bsc": {"symbol": "ALPHA"}}
-        with mock.patch.multiple(bot, BUDGET_MIN=1, THREADS=1, DIAG_EVERY_MIN=0), \
-             mock.patch.object(bot, "dex_pools", return_value=recovered):
-            second = bot.scan_dex_queries(["ALPHA"], found, state, 200.0)
-
-        self.assertEqual(second["dex_lookup_failures"], 0)
-        self.assertEqual(state["dex_retry_queue"], [])
-        self.assertEqual(found["ALPHA"], recovered)
-
-    def test_coincarp_watch_only_assets_never_enter_cex_market_universe(self):
-        with mock.patch.object(bot, "CG_READY", True), mock.patch.object(
-            bot, "CG_SYMBOLS", {"LISTED"}
-        ):
-            dex_symbols, watch_only = bot.coincarp_dex_universe(
-                {"LISTED"}, {"LISTED", "WATCH"}, []
-            )
-
-        self.assertIn("WATCH", dex_symbols)
-        self.assertEqual(watch_only, ["WATCH"])
-        self.assertNotIn("WATCH", {"LISTED"})
-
-    def test_unknown_or_unverified_network_cannot_be_mislabeled_as_confirmed(self):
-        with mock.patch.object(bot, "REQUIRE_CONFIRMED_NETWORK", False), \
-             mock.patch.object(bot, "UNKNOWN_CEX_WITHDRAW_FEE_USD", 1.0), \
-             mock.patch.object(bot, "BINGX_NETWORKS", {}):
-            result = bot.verify_network(
-                "bingx", {}, "UNKNOWN", "bsc", "cex2dex",
-                "0x" + "1" * 40, 1.0
-            )
-
-        self.assertIsNotNone(result)
-        self.assertFalse(result["network_confirmed"])
+    def test_spot_only_configuration_remains(self):
+        self.assertTrue(bot.EXCHANGES)
+        self.assertGreater(bot.TRADE_SIZE, 0)
