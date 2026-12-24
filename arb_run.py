@@ -55,6 +55,16 @@ def format_alert(row: tuple) -> str:
         )
     if pool.get("url"):
         lines.append(str(pool["url"]))
+
+    # Deterministic specialist agents review the already-confirmed row only.
+    # Their score is advisory and cannot alter eligibility or calculated profit.
+    try:
+        from premium_intelligence import analyze_verified_row, format_candidate_review
+        report = analyze_verified_row(row)
+        lines.append(format_candidate_review(report))
+    except Exception as exc:
+        print(f"premium agent review skipped ({type(exc).__name__})")
+
     return "\n".join(lines) + "\n"
 
 
