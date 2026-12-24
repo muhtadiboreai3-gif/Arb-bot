@@ -54,10 +54,10 @@ def _save(exchange: str, symbol: str, bid: Any, ask: Any) -> None:
         _BOOKS[key] = {"exchange": exchange, "symbol": symbol, "bid": b,
                        "ask": a, "ts": time.time()}
         snapshot = dict(_BOOKS)
-    CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
-    tmp = CACHE_PATH.with_name(CACHE_PATH.name + f".{exchange}.{threading.get_ident()}.tmp")
-    tmp.write_text(json.dumps(snapshot, separators=(",", ":")), encoding="utf-8")
-    tmp.replace(CACHE_PATH)
+        CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        tmp = CACHE_PATH.with_name(CACHE_PATH.name + f".{exchange}.{threading.get_ident()}.tmp")
+        tmp.write_text(json.dumps(snapshot, separators=(",", ":")), encoding="utf-8")
+        tmp.replace(CACHE_PATH)
 
 
 def get_cached_book(exchange: str, symbol: str, max_age: int | None = None) -> dict[str, Any] | None:
@@ -93,10 +93,10 @@ def _save_depth(exchange: str, symbol: str, bids: list, asks: list) -> None:
                        "bid": bid_rows[0][0], "ask": ask_rows[0][0],
                        "bids": bid_rows, "asks": ask_rows, "ts": time.time()}
         snapshot = dict(_BOOKS)
-    CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
-    tmp = CACHE_PATH.with_name(CACHE_PATH.name + f".{exchange}.{threading.get_ident()}.tmp")
-    tmp.write_text(json.dumps(snapshot, separators=(",", ":")), encoding="utf-8")
-    tmp.replace(CACHE_PATH)
+        CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        tmp = CACHE_PATH.with_name(CACHE_PATH.name + f".{exchange}.{threading.get_ident()}.tmp")
+        tmp.write_text(json.dumps(snapshot, separators=(",", ":")), encoding="utf-8")
+        tmp.replace(CACHE_PATH)
 
 
 def get_cached_depth(exchange: str, symbol: str, max_age: int | None = None) -> dict[str, Any] | None:
