@@ -102,8 +102,17 @@ AGENT_ROLES = {
 }
 
 
-def _agent_request(role: str, payload: list[dict[str, Any]], key: str, model: str) -> dict[int, str]:
-    """Run one independent specialist reviewer; output is advisory text only."""
+def _agent_request(role: str, payload: list[dict[str, Any]]) -> dict[int, str]:
+    """Run one specialist using its own OpenAI-compatible API config.
+
+    Role-specific credentials override the shared OpenRouter fallback.
+    """
+    prefix = f"AI_{role.upper()}"
+    key = os.getenv(f"{prefix}_API_KEY", "").strip() or os.getenv("OPENROUTER_API_KEY", "").strip()
+    if not key:
+        raise RuntimeError(f"{role} agent has no API key configured")
+    api_url = os.getenv(f"{prefix}_API_URL", "").strip() or API_URL
+    model = os.getenv(f"{prefix}_MODEL", "").strip() or os.getenv("OPENROUTER_MODEL", "").strip() or DEFAULT_MODEL
     role_instructions = {
         "security": (
             "راجع فقط إشارات مخاطر العملة والعقد والسيولة التي تظهر صراحة في التنبيه. "
@@ -128,7 +137,7 @@ def _agent_request(role: str, payload: list[dict[str, Any]], key: str, model: st
         "أعد صفاً لكل index مرسل، ولا تتجاوز 100 حرف للملاحظة."
     )
     response = requests.post(
-        API_URL,
+        api_url,
         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
         json={
             "model": model,
@@ -166,22 +175,22 @@ def review_alerts_multi_agent(alerts: list[str]) -> list[str]:
     Partial provider failures never discard an alert or erase successful notes.
     """
     original = [str(item) for item in alerts]
-    key = os.getenv("OPENROUTER_API_KEY", "").strip()
+    shared_key = os.getenv("OPENROUTER_API_KEY", "").strip()
+    role_keys = [os.getenv(f"AI_{role.upper()}_API_KEY", "").strip() for role in AGENT_ROLES]
     if os.getenv("AI_REVIEW_ENABLED", "1").strip().lower() not in {"1", "true", "yes", "on"}:
         return original
-    if not key or not original:
+    if not original or not (shared_key or any(role_keys)):
         return original
 
     selected = original[:MAX_ALERTS]
     payload = [{"index": i, "alert": item[:MAX_ALERT_CHARS]} for i, item in enumerate(selected)]
-    model = os.getenv("OPENROUTER_MODEL", DEFAULT_MODEL).strip() or DEFAULT_MODEL
     results: dict[str, dict[int, str]] = {}
     failures: list[str] = []
 
     from concurrent.futures import ThreadPoolExecutor, as_completed
     with ThreadPoolExecutor(max_workers=len(AGENT_ROLES)) as executor:
         futures = {
-            executor.submit(_agent_request, role, payload, key, model): role
+            executor.submit(_agent_request, role, payload): role
             for role in AGENT_ROLES
         }
         for future in as_completed(futures):
