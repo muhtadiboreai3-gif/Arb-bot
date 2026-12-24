@@ -161,3 +161,11 @@ python -m unittest discover -s tests -v
 أضيف ماسح قراءة فقط لدورات Spot ثلاثية داخل المنصة نفسها (مثل USDT → أصل A → أصل B → USDT). يستخدم أفضل bid/ask المتاحين ويخصم رسوم المنصة التقديرية لكل ساق، ثم يسجل عدد المسارات المرشحة في سجل التشغيل. هذه **إشارات أولية فقط** وليست فرصاً قابلة للتنفيذ: لا تُرسل إلى Telegram ولا تدخل في عدد الفرص المؤكدة لأنها لم تخضع بعد لاختبار عمق دفتر الأوامر لكل ساق، وحدود حجم الصفقة، وتوفر الأرصدة.
 
 الإعدادات: `TRIANGULAR_ENABLED=1`، `TRIANGULAR_MIN_NET_PCT=0.2`، `TRIANGULAR_MAX_LEADS=100`. يمكن تعطيل الاكتشاف بوضع `TRIANGULAR_ENABLED=0`. لا يضيف هذا المسار أي تداول أو تحويل تلقائي.
+
+
+## OpenOcean read-only quote provider (optional)
+- Added a quote-only adapter for OpenOcean V4 on Ethereum, BNB Chain, Base, Polygon, Arbitrum, Optimism, Avalanche and Linea.
+- When enabled, the scanner compares validated OpenOcean output with KyberSwap and uses the higher quoted output for its existing order-book, fee, network-cost and profit checks.
+- It calls only `/quote`; it never requests `/swap` or transaction calldata. No signing, approval, transaction or transfer capability is added.
+- Disabled by default in GitHub Actions (`OPENOCEAN_ENABLED=0`) until the operator deliberately enables it after checking API availability and rate limits. Jupiter remains the Solana quote provider.
+- OpenOcean quote API reference: https://docs.openocean.finance/docs/overview/fetching-quote
