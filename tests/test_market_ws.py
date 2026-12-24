@@ -21,7 +21,7 @@ class MarketWebSocketTests(unittest.TestCase):
                                       [[100, 2], [99, 3]], [[101, 1], [102, 4]])
                 depth = market_ws.get_cached_depth("binance", "BTC/USDT")
                 self.assertIsNotNone(depth)
-                self.assertAlmostEqual(market_ws.vwap_quote(depth["asks"], 150), 101.5)
+                self.assertAlmostEqual(market_ws.vwap_quote(depth["asks"], 150), 101.3245033113)
                 self.assertAlmostEqual(market_ws.vwap_base(depth["bids"], 3), 99.6666666667)
 
     def test_vwap_returns_none_when_stream_depth_cannot_fill_requested_size(self):
