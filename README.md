@@ -65,3 +65,7 @@ python arb_run.py
 - أضف المفتاح من Settings → Secrets and variables → Actions → New repository secret. لا تضعه في ملفات المستودع.
 
 اختبارات الطبقة: `python -m unittest discover -s tests -p 'test_ai_review.py' -v`.
+
+
+## Exchange exclusion
+Gate.io (CCXT IDs `gate` and `gateio`) is explicitly disabled in the scanner. It is filtered even if the repository-level `EXCHANGES` variable still contains it, and Gate fee variables are no longer passed by the workflow. No Gate.io market scanning or Gate.io opportunity alerts should be produced by this version.
