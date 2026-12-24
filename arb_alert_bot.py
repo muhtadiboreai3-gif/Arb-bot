@@ -159,6 +159,7 @@ GENESIS_API_BASE = env("GENESIS_API_BASE", "https://api.genesisarbitrage.com/v1"
 GENESIS_CACHE_TTL = max(60, envf("GENESIS_CACHE_TTL_SECONDS", 300))
 GENESIS_DEX_ENABLED = env("GENESIS_DEX_ENABLED", "1") == "1"
 GOPLUS_ENABLED = env("GOPLUS_ENABLED", "1") == "1"
+GOPLUS_ACCESS_TOKEN = env("GOPLUS_ACCESS_TOKEN", "").strip()
 GOPLUS_MAX_TAX_PCT = max(0.0, min(100.0, envf("GOPLUS_MAX_TAX_PCT", 10.0)))
 GOPLUS_CACHE_TTL = max(60, envf("GOPLUS_CACHE_TTL_SECONDS", 3600))
 STATE_FILE = Path(env("STATE_FILE", "state.json"))
@@ -1837,7 +1838,8 @@ def get_goplus_security(chain: str, address: str) -> dict:
         response = requests.get(
             f"https://api.gopluslabs.io/api/v1/token_security/56",
             params={"contract_addresses": normalized},
-            headers={"Accept": "application/json", "User-Agent": "arb-alert/5.0"},
+            headers={**{"Accept": "application/json", "User-Agent": "arb-alert/5.0"},
+                     **({"Authorization": f"Bearer {GOPLUS_ACCESS_TOKEN}"} if GOPLUS_ACCESS_TOKEN else {})},
             timeout=8,
         )
         response.raise_for_status()
