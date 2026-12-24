@@ -29,6 +29,13 @@ class MarketWebSocketTests(unittest.TestCase):
         self.assertIsNone(market_ws.vwap_base([[100, 1]], 2))
 
 
+    def test_symbols_load_from_scanner_watchlist_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "ws_symbols.txt"
+            path.write_text("BTC/USDT\\nSOL/USDT\\n", encoding="utf-8")
+            with mock.patch.dict("os.environ", {"ARB_WS_SYMBOLS_FILE": str(path), "WS_MAX_SYMBOLS": "2"}):
+                self.assertEqual(market_ws._symbols(), ["BTC/USDT", "SOL/USDT"])
+
     def test_book_cache_rejects_invalid_and_stale_quotes(self):
         with tempfile.TemporaryDirectory() as tmp:
             with mock.patch.object(market_ws, "CACHE_PATH", Path(tmp) / "books.json"):
