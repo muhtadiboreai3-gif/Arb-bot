@@ -12,7 +12,7 @@ class TriangularDiscoveryTests(unittest.TestCase):
             "alpha": {
                 "AAA": (2.0, 2.01, 100000, 1.0, "AAA/USDT"),
                 "BBB": (1.0, 1.01, 100000, 1.0, "BBB/AAA"),
-                "BBBQ": (2.13255, 2.14, 100000, 1.0, "BBB/USDT"),
+                "BBBQ": (2.131605, 2.14, 100000, 1.0, "BBB/USDT"),
             }
         }
         leads = triangular_ticker_leads(
