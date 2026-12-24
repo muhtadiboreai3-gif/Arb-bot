@@ -21,6 +21,7 @@ from lbank_v3 import LBankV3
 from external_source_utils import parse_genesis_rows
 from goplus_security import apply_token_tax, parse_goplus_security
 from advanced_scanners import triangular_ticker_leads
+from alert_intelligence import format_scan_diagnostic, select_triangular_alerts
 try:
     import ccxt
 except ImportError:
@@ -115,6 +116,11 @@ CEX_CEX_MAX_PAIRS = max(1, min(250, int(envf("CEX_CEX_MAX_PAIRS", 60))))
 TRIANGULAR_ENABLED = env("TRIANGULAR_ENABLED", "1") == "1"
 TRIANGULAR_MIN_NET_PCT = envf("TRIANGULAR_MIN_NET_PCT", 0.2)
 TRIANGULAR_MAX_LEADS = max(1, min(500, int(envf("TRIANGULAR_MAX_LEADS", 100))))
+TRIANGULAR_ALERTS_ENABLED = env("TRIANGULAR_ALERTS_ENABLED", "1") == "1"
+TRIANGULAR_ALERT_COOLDOWN_MIN = max(1.0, envf("TRIANGULAR_ALERT_COOLDOWN_MIN", 30))
+TRIANGULAR_ALERT_MAX = max(1, min(10, int(envf("TRIANGULAR_ALERT_MAX", 5))))
+TELEGRAM_DIAGNOSTICS_ENABLED = env("TELEGRAM_DIAGNOSTICS_ENABLED", "1") == "1"
+TELEGRAM_DIAGNOSTICS_INTERVAL_MIN = max(5.0, envf("TELEGRAM_DIAGNOSTICS_INTERVAL_MIN", 60))
 MAX_MARKETS_PER_EXCHANGE = max(1, int(envf("MAX_MARKETS_PER_EXCHANGE", 2500)))
 ORDERBOOK_DEPTH = max(1, min(500, int(envf("ORDERBOOK_DEPTH", 100))))
 BUDGET_MIN, COOLDOWN_MIN = max(1, envf("RUN_BUDGET_MIN", 4)), envf("COOLDOWN_MIN", 60)
@@ -2436,12 +2442,33 @@ def main() -> None:
     for row in confirmed:
         if row[1] not in by_coin or row[0]>by_coin[row[1]][0]:by_coin[row[1]]=row
     final=sorted(by_coin.values(),key=lambda row:-row[0])[:MAX_ALERTS]
+    triangle_cool = state.setdefault("triangle_cool", {})
+    triangle_alert_rows = select_triangular_alerts(
+        triangle_leads, triangle_cool, now,
+        cooldown_minutes=TRIANGULAR_ALERT_COOLDOWN_MIN,
+        limit=TRIANGULAR_ALERT_MAX,
+    ) if TRIANGULAR_ALERTS_ENABLED else []
+    diagnostic_due = (
+        TELEGRAM_DIAGNOSTICS_ENABLED
+        and now - num(state.get("telegram_diagnostic_at")) >= TELEGRAM_DIAGNOSTICS_INTERVAL_MIN * 60
+    )
+    diagnostic_message = format_scan_diagnostic(diag, CEX_DIAGNOSTICS) if diagnostic_due else ""
+    diag["triangular_alerts_selected"] = len(triangle_alert_rows)
+    diag["telegram_diagnostic_due"] = bool(diagnostic_due)
     sent=0; alert_started=time.monotonic()
-    if final or cex_confirmed or bingx_announcement_alerts or cex_market_change_alerts:
-        alerts=bingx_announcement_alerts + cex_market_change_alerts + [format_alert(row) for row in final] + [row["message"] for row in cex_confirmed]
+    if final or cex_confirmed or bingx_announcement_alerts or cex_market_change_alerts or triangle_alert_rows or diagnostic_message:
+        alerts=(
+            bingx_announcement_alerts + cex_market_change_alerts
+            + [format_alert(row) for row in final]
+            + [row["message"] for row in cex_confirmed]
+            + [row["message"] for row in triangle_alert_rows]
+            + ([diagnostic_message] if diagnostic_message else [])
+        )
         if send_alerts(alerts):
             for row in final:state["cool"][row[1]]=now
             for row in cex_confirmed:state["cool"][row["cool_key"]]=now
+            for row in triangle_alert_rows:triangle_cool[row["key"]]=now
+            if diagnostic_message:state["telegram_diagnostic_at"]=now
             sent=len(alerts)
     else:print("no new BingX listing/delisting notices or verified high-net opportunities")
     stage_timings["alert_delivery_seconds"]=round(time.monotonic()-alert_started,3)
@@ -2452,6 +2479,7 @@ def main() -> None:
     diag["low_liquidity_pools_seen"]=sum(1 for rows in found.values() for pool in rows.values() if num(pool.get("liq"))<10000)
     diag["alerts_selected"]=len(final)+len(cex_confirmed)+len(bingx_announcement_alerts)+len(cex_market_change_alerts); diag["alerts_sent"]=sent
     state["cool"]={k:v for k,v in state["cool"].items() if now-num(v)<86400}
+    state["triangle_cool"]={k:v for k,v in state.get("triangle_cool",{}).items() if now-num(v)<86400}
     state["nodex"]={k:v for k,v in state["nodex"].items() if now-num(v)<NEG_CACHE_H*3600}
     state_started=time.monotonic(); save_state(state)
     stage_timings["state_save_seconds"]=round(time.monotonic()-state_started,3)
