@@ -13,6 +13,7 @@ import requests
 
 import arb_alert_bot as m
 from wallet_links import bitget_wallet_pancakeswap_url, is_pancakeswap_pool
+from telegram_card import format_telegram_card
 
 EXCHANGE_NAMES = {
     "bingx": "BingX", "binance": "Binance", "bybit": "Bybit", "okx": "OKX",
@@ -31,14 +32,29 @@ def format_alert(row: tuple) -> str:
     buy, sell = (dex, cex) if direction == "dex2cex" else (cex, dex)
     transfer = "الإيداع" if direction == "dex2cex" else "السحب"
 
-    lines = [
-        f"🔔 {symbol} | شراء من: {buy} | بيع إلى: {sell}",
-        f"صافي تقديري بعد عرض سعر DEX وعمق دفتر أوامر CEX: {actual:+.2f}%",
+    # The route checker confirms only the transfer leg required by this direction.
+    deposit_open = True if direction == "dex2cex" and (network or {}).get("network_confirmed") is True else None
+    withdrawal_open = True if direction == "cex2dex" and (network or {}).get("network_confirmed") is True else None
+    required_min_pct = m.profit_threshold(risky)
+    strategy = "CEX↔DEX Spot"
+    lines = format_telegram_card(
+        strategy=strategy,
+        symbol=symbol,
+        chain=chain_name,
+        buy_venue=buy,
+        sell_venue=sell,
+        trade_size_usd=m.TRADE_SIZE,
+        net_profit_pct=actual,
+        required_min_pct=required_min_pct,
+        contract=str(pool.get("addr") or ""),
+        deposit_open=deposit_open,
+        withdrawal_open=withdrawal_open,
+    ).split("\\n")
+    lines.extend([
         f"{cex} (متوسط تعبئة لحجم الصفقة): bid {bid:.8g} / ask {ask:.8g}",
         f"سعر DEX الأولي {price:.8g} | السيولة ${m.num(pool.get('liq')):,.0f} | حجم 24س ${m.num(pool.get('vol')):,.0f} | عمر المجمع {m.num(pool.get('age_h')):.0f} ساعة",
-        f"الشبكة: {chain_name} | العقد: {pool.get('addr', '')}",
         "✅ عنوان العقد مطابق لهوية CoinGecko؛ السعر يتغير بسرعة وقابلية التنفيذ غير مضمونة.",
-    ]
+    ])
 
     if is_pancakeswap_pool(pool):
         lines.append("مصدر بيانات المجمع: PancakeSwap (مفهرس عبر DexScreener؛ وليس تأكيداً لإمكانية التنفيذ).")
