@@ -2285,6 +2285,12 @@ def scan_dex_queries(todo: list[str], found: dict, state: dict, now: float) -> d
     progress_at = started_at
     processed = lookup_failed = deferred = 0
     last_started_index = -1
+    failed_symbols: list[str] = []
+    attempted_symbols: set[str] = set()
+    previous_retry_queue = [
+        str(symbol) for symbol in state.get("dex_retry_queue", [])
+        if str(symbol) in set(todo)
+    ]
 
     def search(symbol: str):
         if time.monotonic() - started_at > BUDGET_MIN * 60:
@@ -2325,8 +2331,10 @@ def scan_dex_queries(todo: list[str], found: dict, state: dict, now: float) -> d
                 else:
                     processed += 1
                     last_started_index = max(last_started_index, index)
+                    attempted_symbols.add(symbol)
                     if result is None:
                         lookup_failed += 1
+                        failed_symbols.append(symbol)
                     else:
                         found[symbol] = result
                         if not result:
@@ -2339,11 +2347,20 @@ def scan_dex_queries(todo: list[str], found: dict, state: dict, now: float) -> d
         # Executor tasks are dequeued in submission order; resume after the last query
         # that actually started so budget-deferred symbols are revisited next run.
         state["scan_cursor"] = todo[last_started_index]
+
+    # Retry transient provider failures before advancing through the wider universe.
+    # Keep retry items that were deferred by the time budget; remove only attempted
+    # items, and re-queue failures. Successful empty results use the normal no-DEX cache.
+    still_deferred_retries = [
+        symbol for symbol in previous_retry_queue if symbol not in attempted_symbols
+    ]
+    state["dex_retry_queue"] = list(dict.fromkeys(failed_symbols + still_deferred_retries))
     metrics = {
         "dex_queries_planned": len(todo),
         "dex_results_processed": processed,
         "dex_queries_succeeded": processed - lookup_failed,
         "dex_lookup_failures": lookup_failed,
+        "dex_retry_queue": len(state["dex_retry_queue"]),
         "dex_queries_deferred": deferred,
         "dex_unprocessed": deferred,
         "elapsed_seconds": round(time.monotonic() - started_at, 3),
@@ -2455,7 +2472,17 @@ def main() -> None:
         flush=True,
     )
     ordered=_rotate(dex_symbols,str(state.get("scan_cursor","")))
-    todo=[s for s in ordered if now-num(state["nodex"].get(s,0))>NEG_CACHE_H*3600]
+    retry_queue = [
+        str(s) for s in state.get("dex_retry_queue", [])
+        if str(s) in set(dex_symbols)
+    ]
+    retry_set = set(retry_queue)
+    regular_todo = [
+        s for s in ordered
+        if s not in retry_set and now-num(state["nodex"].get(s,0))>NEG_CACHE_H*3600
+    ]
+    # Provider failures are retried first; all other eligible symbols continue rotating.
+    todo = retry_queue + regular_todo
     print(f"spot symbols={len(symbols)} DEX queries={len(todo)} chains={CHAINS}")
     found={s:{} for s in ordered}
     dex_started=time.monotonic()
