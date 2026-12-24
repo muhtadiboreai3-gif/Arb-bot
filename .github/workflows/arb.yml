@@ -6,7 +6,7 @@ on:
   push:
     branches: [main]
   schedule:
-    - cron: "*/5 * * * *"
+    - cron: "*/20 * * * *"
   workflow_dispatch:
 
 permissions:
@@ -35,7 +35,7 @@ jobs:
   scan:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -123,7 +123,7 @@ jobs:
           MAX_MARKETS_PER_EXCHANGE: ${{ vars.MAX_MARKETS_PER_EXCHANGE }}
           CCXT_POOL_SIZE: "64"
           CCXT_BINANCE_ROLLING_WINDOW: "1"
-          RUN_BUDGET_MIN: "11"
+          RUN_BUDGET_MIN: "13.5"
           COOLDOWN_MIN: ${{ vars.COOLDOWN_MIN }}
           NO_DEX_CACHE_HOURS: ${{ vars.NO_DEX_CACHE_HOURS }}
           THREADS: ${{ vars.THREADS }}
