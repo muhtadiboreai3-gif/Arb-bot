@@ -80,8 +80,6 @@ jobs:
           BYBIT_FEE_PCT: ${{ vars.BYBIT_FEE_PCT }}
           OKX_FEE_PCT: ${{ vars.OKX_FEE_PCT }}
           KUCOIN_FEE_PCT: ${{ vars.KUCOIN_FEE_PCT }}
-          GATE_FEE_PCT: ${{ vars.GATE_FEE_PCT }}
-          GATEIO_FEE_PCT: ${{ vars.GATEIO_FEE_PCT }}
           LBANK_FEE_PCT: ${{ vars.LBANK_FEE_PCT }}
           KRAKEN_FEE_PCT: ${{ vars.KRAKEN_FEE_PCT }}
           COINBASE_FEE_PCT: ${{ vars.COINBASE_FEE_PCT }}
