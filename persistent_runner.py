@@ -39,6 +39,8 @@ def main() -> int:
 
         print(f"Persistent read-only scanner started; minimum pause={INTERVAL}s", flush=True)
         while RUNNING:
+            dashboard_export.NEW.clear()
+            dashboard_export._scan_started = time.time()
             started = time.monotonic()
             ok, error = False, None
             try:
