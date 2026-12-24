@@ -13,6 +13,8 @@ import requests
 
 import arb_alert_bot as m
 
+from wallet_links import bitget_wallet_pancakeswap_url, is_pancakeswap_pool
+
 EXCHANGE_NAMES = {
     "bingx": "BingX", "binance": "Binance", "bybit": "Bybit", "okx": "OKX",
     "kucoin": "KuCoin", "lbank": "LBank", "kraken": "Kraken",
@@ -38,6 +40,12 @@ def format_alert(row: tuple) -> str:
         f"الشبكة: {chain_name} | العقد: {pool.get('addr', '')}",
         "✅ عنوان العقد مطابق لهوية CoinGecko؛ السعر يتغير بسرعة وقابلية التنفيذ غير مضمونة.",
     ]
+
+    if is_pancakeswap_pool(pool):
+        lines.append("مصدر بيانات المجمع: PancakeSwap (مفهرس عبر DexScreener؛ وليس تأكيداً لإمكانية التنفيذ).")
+        wallet_url = bitget_wallet_pancakeswap_url(chain, pool, direction, cfg)
+        if wallet_url:
+            lines.append("👛 افتح زوج PancakeSwap في Bitget Wallet للمراجعة اليدوية فقط: " + wallet_url)
 
     if m.REQUIRE_CONFIRMED_NETWORK:
         status = ("تم التحقق من توافق الشبكة فقط؛ توفر الإيداع/السحب لدى المنصة غير مؤكد" if (network or {}).get("match") else "توافق الشبكة غير مؤكد؛ توفر الإيداع/السحب لدى المنصة غير مفحوص")
