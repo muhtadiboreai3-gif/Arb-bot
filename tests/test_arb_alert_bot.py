@@ -807,7 +807,7 @@ class ActualDepthTests(unittest.TestCase):
         self.assertAlmostEqual(bot.orderbook_sell_vwap(exchange, "ABC/USDT", 10), .9)
 
     def test_confirmed_dex_to_cex_refuses_insufficient_depth(self):
-        pool = {"addr": "0x" + "1" * 40, "risky": True}
+        pool = {"addr": "0x" + "1" * 40, "risky": True, "goplus_security": {"known": True, "blocked": False, "buy_tax": 0.0, "sell_tax": 0.0, "transfer_tax": 0.0}}
         with mock.patch.object(bot, "token_decimals", return_value=0), mock.patch.object(
             bot, "kyber_quote", return_value=(15, 0)
         ), mock.patch.object(bot, "orderbook_sell_vwap", return_value=None) as depth:
