@@ -12,6 +12,23 @@ class MarketWebSocketTests(unittest.TestCase):
         with mock.patch.dict("os.environ", {"WS_SYMBOLS": "btc-usdt,ETH/USDT,BTC_USDT"}):
             self.assertEqual(market_ws._symbols(), ["BTC/USDT", "ETH/USDT"])
 
+    def test_depth_cache_and_full_size_vwap(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(market_ws, "CACHE_PATH", Path(tmp) / "depth.json"), \
+                 mock.patch.object(market_ws, "_DISK_MTIME", 0.0), \
+                 mock.patch.dict("os.environ", {"WS_STALE_AFTER_SECONDS": "8"}):
+                market_ws._save_depth("binance", "BTC/USDT",
+                                      [[100, 2], [99, 3]], [[101, 1], [102, 4]])
+                depth = market_ws.get_cached_depth("binance", "BTC/USDT")
+                self.assertIsNotNone(depth)
+                self.assertAlmostEqual(market_ws.vwap_quote(depth["asks"], 150), 101.5)
+                self.assertAlmostEqual(market_ws.vwap_base(depth["bids"], 3), 99.6666666667)
+
+    def test_vwap_returns_none_when_stream_depth_cannot_fill_requested_size(self):
+        self.assertIsNone(market_ws.vwap_quote([[100, 1]], 500))
+        self.assertIsNone(market_ws.vwap_base([[100, 1]], 2))
+
+
     def test_book_cache_rejects_invalid_and_stale_quotes(self):
         with tempfile.TemporaryDirectory() as tmp:
             with mock.patch.object(market_ws, "CACHE_PATH", Path(tmp) / "books.json"):
