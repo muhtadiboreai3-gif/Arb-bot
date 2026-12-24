@@ -51,6 +51,10 @@ function render(){
   a.append(top,route,el('div','المسار: '+(x.kind||'—')+' | الشبكة: '+(x.chain||'—')+' | '+when(x.time),'meta'));
   if(x.liquidity!=null)a.append(el('div','سيولة $'+Math.round(x.liquidity)+' | حجم 24 ساعة $'+Math.round(x.volume||0),'meta'));
   if(x.risky||x.networkChecked===false||x.networkMatch===false||(x.kind==='cex-dex'&&!x.depositWithdrawChecked))a.append(el('div','تنبيه: توجد مخاطر أو أن توافق الشبكة/الإيداع والسحب غير مؤكد.','meta'));
+  if(x.pancakeSwap)a.append(el('div','مصدر DEX: PancakeSwap (بيانات مفهرسة)','meta'));
+  if(typeof x.bitgetWalletUrl==='string'&&x.bitgetWalletUrl.startsWith('https://bkcode.vip?')){
+   const w=el('a','فتح PancakeSwap في Bitget Wallet — مراجعة يدوية فقط');w.href=x.bitgetWalletUrl;w.target='_blank';w.rel='noopener noreferrer';a.append(w);
+  }
   if(x.contract)a.append(el('div',x.contract,'meta addr'));
   if(typeof x.url==='string'&&x.url.startsWith('https://')){const l=el('a','عرض المجمع');l.href=x.url;l.target='_blank';l.rel='noopener noreferrer';a.append(l)}
   list.append(a);
