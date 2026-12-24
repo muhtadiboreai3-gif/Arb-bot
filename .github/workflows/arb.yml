@@ -48,7 +48,7 @@ jobs:
       - name: Restore scan state
         uses: actions/cache@v4
         with:
-          path: state.json
+          path: |\n            state.json\n            arb_ledger.sqlite3
           key: arb-state-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             arb-state-
