@@ -82,7 +82,7 @@ jobs:
           KYBER_API_BASE: ${{ vars.KYBER_API_BASE }}
           CHAIN_CONFIG_JSON: ${{ vars.CHAIN_CONFIG_JSON }}
           CHAINS: ${{ vars.CHAINS }}
-          ADDITIONAL_CHAINS: "solana"
+          ADDITIONAL_CHAINS: ""
           EXCHANGES: ${{ vars.EXCHANGES }}
           QUOTE_CURRENCIES: ${{ vars.QUOTE_CURRENCIES }}
           TRADE_SIZE: ${{ vars.TRADE_SIZE }}
@@ -99,7 +99,7 @@ jobs:
           SLIPPAGE_PCT: ${{ vars.SLIPPAGE_PCT }}
           EXTRA_COST_USDT: ${{ vars.EXTRA_COST_USDT }}
           GAS_ETHEREUM_MULT: ${{ vars.GAS_ETHEREUM_MULT }}
-          MIN_NET_PCT: ${{ vars.MIN_NET_PCT }}
+          MIN_NET_PCT: "0"
           MAX_SPREAD_PCT: ${{ vars.MAX_SPREAD_PCT }}
           MIN_LIQUIDITY_USD: "0"
           MIN_DEX_VOLUME_24H: "0"
@@ -107,7 +107,7 @@ jobs:
           MIN_TXNS_24H: "0"
           MIN_AGE_HOURS: "0"
           BLOCKLIST: ${{ vars.BLOCKLIST }}
-          MEME_MODE: "1"
+          MEME_MODE: "0"
           MEME_MIN_LIQ_USD: "0"
           MEME_MIN_VOL_USD: "0"
           MEME_MIN_NET_PCT: "8"
@@ -115,7 +115,7 @@ jobs:
           MEME_MIN_TXNS: "0"
           MEME_EXTRA_SLIPPAGE_PCT: "2"
           WALLET_CONFIRM: "1"
-          REQUIRE_CONFIRMED_NETWORK: "1"
+          REQUIRE_CONFIRMED_NETWORK: "0"
           UNKNOWN_CEX_WITHDRAW_FEE_USD: "1.0"
           WALLET_MAX_CHECKS: ${{ vars.WALLET_MAX_CHECKS }}
           MAX_SYMBOLS: "0"
