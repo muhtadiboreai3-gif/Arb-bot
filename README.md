@@ -117,7 +117,7 @@ Inspired by the public research approach documented in [arbincept/bsc-arbitrage-
 - Rejects honeypot/blacklisted/cannot-sell-all tokens and tokens whose reported buy or sell tax exceeds `GOPLUS_MAX_TAX_PCT` (default 10%).
 - Applies buy tax plus transfer tax to the DEX→CEX quantity, and transfer tax plus sell tax to the CEX→DEX quote quantity.
 - Results are cached in-process for `GOPLUS_CACHE_TTL_SECONDS` (default 3600 seconds).
-- Controlled by `GOPLUS_ENABLED` (default `1`). Set to `0` only if you deliberately want to disable this additional BSC security gate.
+- Controlled by `GOPLUS_ENABLED` (default `1`). Set to `0` only if you deliberately want to disable this additional BSC security gate. An optional GoPlus access token can be stored as the GitHub Actions secret `GOPLUS_ACCESS_TOKEN`.
 
 This is a conservative provider-based screen, not an audit or guarantee that a token is safe. Provider outages/partial responses can reduce BSC alerts because unknown contracts fail closed.
 
