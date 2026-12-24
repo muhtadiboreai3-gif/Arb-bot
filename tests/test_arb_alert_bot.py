@@ -758,6 +758,14 @@ class LiquidityVolumeTests(unittest.TestCase):
             self.assertEqual(bot.pool_tier(pool), "normal")
             self.assertIsNone(bot.pool_tier({**pool, "age_h": 23}))
 
+    def test_normal_pools_are_not_filtered_by_zero_daily_volume_or_transactions(self):
+        pool = {"liq": 125, "vol": 0, "txn": 0, "age_h": 24}
+        with mock.patch.multiple(
+            bot, MEME_MODE=False, MIN_LIQ=0, MIN_VOL=50000,
+            MIN_TXNS=100, MIN_AGE_H=24
+        ):
+            self.assertEqual(bot.pool_tier(pool), "normal")
+
     def test_meme_mode_uses_conservative_tier_for_unclassified_pools(self):
         pool = {"liq": 0, "vol": 0, "txn": 0, "age_h": 72}
         with mock.patch.multiple(
