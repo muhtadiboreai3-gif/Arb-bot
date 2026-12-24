@@ -20,6 +20,17 @@ class PaperObserverTests(unittest.TestCase):
             self.assertAlmostEqual(report["avg_net_change_1m"], -0.5)
             self.assertAlmostEqual(report["avg_net_change_5m"], -1.0)
 
+    def test_later_disappearance_is_not_counted_as_15_second_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "paper.sqlite"
+            signal = [{"kind":"cex-dex","symbol":"ABC","route":"bsc","net_pct":1.2}]
+            observe_scan(db,signal,now=100)
+            observe_scan(db,signal,now=120)
+            observe_scan(db,[],now=410)
+            report=summary(db)
+            self.assertEqual(report["vanished_15s"],0)
+            self.assertEqual(report["vanished_pct"],0.0)
+
     def test_marks_missing_signal_as_vanished_after_15s(self):
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp) / "paper.sqlite"
