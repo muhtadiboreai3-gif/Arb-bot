@@ -22,6 +22,7 @@ from external_source_utils import parse_genesis_rows
 from goplus_security import apply_token_tax, parse_goplus_security
 from advanced_scanners import triangular_ticker_leads
 from alert_intelligence import format_scan_diagnostic, select_triangular_alerts
+from sqlite_ledger import record_scan, record_opportunity, poll_commands
 try:
     import ccxt
 except ImportError:
@@ -173,6 +174,7 @@ GOPLUS_ACCESS_TOKEN = env("GOPLUS_ACCESS_TOKEN", "").strip()
 GOPLUS_MAX_TAX_PCT = max(0.0, min(100.0, envf("GOPLUS_MAX_TAX_PCT", 10.0)))
 GOPLUS_CACHE_TTL = max(60, envf("GOPLUS_CACHE_TTL_SECONDS", 3600))
 STATE_FILE = Path(env("STATE_FILE", "state.json"))
+SQLITE_LEDGER_PATH = env("SQLITE_LEDGER_PATH", "arb_ledger.sqlite3")
 TG_TOKEN, TG_CHAT = os.getenv("TELEGRAM_TOKEN", "").strip(), os.getenv("TELEGRAM_CHAT_ID", "").strip()
 BINGX_KEY, BINGX_SECRET = os.getenv("BINGX_API_KEY", "").strip(), os.getenv("BINGX_API_SECRET", "").strip()
 CG_KEY, KYBER_KEY = os.getenv("COINGECKO_API_KEY", "").strip(), os.getenv("KYBER_API_KEY", "").strip()
@@ -2472,6 +2474,24 @@ def main() -> None:
             sent=len(alerts)
     else:print("no new BingX listing/delisting notices or verified high-net opportunities")
     stage_timings["alert_delivery_seconds"]=round(time.monotonic()-alert_started,3)
+    # Persist scan outcomes and candidate history independently from transient runner logs.
+    try:
+        for row in final:
+            record_opportunity(SQLITE_LEDGER_PATH, "cex-dex", row[1], f"{row[3]}:{row[4]}", row[0], "confirmed")
+        for row in cex_confirmed:
+            record_opportunity(SQLITE_LEDGER_PATH, "cex-cex", "unknown", row["cool_key"], row.get("net_pct"), "confirmed")
+        for row in triangle_alert_rows:
+            record_opportunity(SQLITE_LEDGER_PATH, "triangular", "multi-asset", row["key"], None, "preliminary")
+        record_scan(SQLITE_LEDGER_PATH, diag)
+        handled = poll_commands(
+            TG_TOKEN, TG_CHAT, state, SQLITE_LEDGER_PATH,
+            lambda url, **kwargs: requests.get(url, **kwargs),
+            lambda message: send_alerts([message]),
+        )
+        if handled:
+            print(f"telegram_commands_handled: {handled}", flush=True)
+    except Exception as exc:
+        print(f"sqlite_ledger_or_telegram_command_error: {failure_label(exc)}", file=sys.stderr)
     diag["cex_cex_candidates"]=len(cex_routes); diag["cex_cex_confirmed"]=len(cex_confirmed)
     diag["triangular_ticker_leads"]=len(triangle_leads)
     diag["bingx_announcement_alerts"]=len(bingx_announcement_alerts)
