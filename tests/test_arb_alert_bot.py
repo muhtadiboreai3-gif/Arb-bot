@@ -1112,7 +1112,7 @@ class ZRunnerMergeTests(unittest.TestCase):
         self.assertIn("شراء من: BingX | بيع إلى: KyberSwap (BSC)", text)
         self.assertIn("+8.25%", text)
         self.assertIn(address, text)
-        self.assertIn("حالة السحب على CEX غير مفحوصة", text)
+        self.assertIn("تفعيل السحب على الشبكة لدى المنصة غير مؤكد", text)
         self.assertIn("عمر ≥72 ساعة", text)
         self.assertNotIn("يدعم السحب", text)
 
