@@ -92,12 +92,20 @@ def configured_exchanges(raw: str) -> list[str]:
     ))
 
 def is_spot_market(market: Any, symbol: str = "") -> bool:
-    """Accept only markets explicitly identified as spot; unknown market types are rejected."""
+    """Accept only explicitly spot-classified markets; never infer spot from an unknown type."""
     if not isinstance(market, dict) or market.get("active") is False:
         return False
-    if market.get("spot") is not True or market.get("type") not in (None, "spot"):
+    if ":" in str(symbol or ""):
         return False
-    return ":" not in str(symbol or "")
+    market_type = str(market.get("type") or "").strip().lower()
+    # CCXT adapters are inconsistent: some set type='spot' but omit the boolean
+    # spot flag. Treat that explicit market type as sufficient, while honoring
+    # an explicit spot=False and rejecting all derivative/contract market types.
+    if market.get("spot") is False:
+        return False
+    if market_type in {"swap", "future", "option", "contract"}:
+        return False
+    return market.get("spot") is True or market_type == "spot"
 
 EXCHANGES = configured_exchanges(env("EXCHANGES", "bingx,binance,bybit,okx,kucoin,lbank,kraken,coinbase,bitget,mexc,htx"))
 
@@ -381,8 +389,7 @@ def create_exchange(requested: str):
 def spot_symbols(exchange: Any) -> list[str]:
     symbols = []
     for pair, market in (getattr(exchange, "markets", {}) or {}).items():
-        if not isinstance(market, dict) or market.get("active") is False or market.get("spot") is False: continue
-        if market.get("type") not in (None, "spot") or ":" in str(pair): continue
+        if not is_spot_market(market, pair): continue
         if str(market.get("quote") or "").upper() not in QUOTES: continue
         if market.get("base") and market.get("quote"): symbols.append(pair)
     return symbols
