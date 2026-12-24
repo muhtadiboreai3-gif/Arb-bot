@@ -32,22 +32,28 @@ def parse_goplus_security(payload: Any, address: str) -> dict[str, Any]:
     row = results.get(address.lower()) or results.get(address) 
     if not isinstance(row, dict) or not row:
         return {"known": False, "blocked": True, "reason": "token_not_returned"}
+    in_dex = _flag(row.get("is_in_dex"))
     honeypot = _flag(row.get("is_honeypot"))
+    cannot_buy = _flag(row.get("cannot_buy"))
     cannot_sell = _flag(row.get("cannot_sell_all"))
     blacklisted = _flag(row.get("is_blacklisted"))
     buy_tax = _tax(row.get("buy_tax"))
     sell_tax = _tax(row.get("sell_tax"))
-    known = all(value is not None for value in (honeypot, cannot_sell, blacklisted, buy_tax, sell_tax))
-    blocked = bool(honeypot or cannot_sell or blacklisted) if known else True
+    transfer_tax = _tax(row.get("transfer_tax"))
+    known = all(value is not None for value in (in_dex, honeypot, cannot_buy, cannot_sell, blacklisted, buy_tax, sell_tax, transfer_tax))
+    blocked = bool(not in_dex or honeypot or cannot_buy or cannot_sell or blacklisted) if known else True
     return {
         "known": known,
         "blocked": blocked,
         "reason": "security_flag" if blocked and known else ("incomplete_security_data" if not known else ""),
+        "is_in_dex": in_dex,
         "is_honeypot": honeypot,
+        "cannot_buy": cannot_buy,
         "cannot_sell_all": cannot_sell,
         "is_blacklisted": blacklisted,
         "buy_tax": buy_tax,
         "sell_tax": sell_tax,
+        "transfer_tax": transfer_tax,
     }
 
 
