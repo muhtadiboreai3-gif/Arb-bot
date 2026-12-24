@@ -25,7 +25,7 @@ def select_triangular_alerts(
             net = float(lead.get("net_pct_ticker_estimate", 0) or 0)
         except (TypeError, ValueError, OverflowError):
             continue
-        if now - last_sent < cooldown_seconds:
+        if last_sent > 0 and now - last_sent < cooldown_seconds:
             continue
         route_text = " → ".join(str(leg) for leg in route)
         message = (
