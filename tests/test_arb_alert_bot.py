@@ -11,6 +11,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import arb_alert_bot as bot
 
 
+class ExchangeConfigurationTests(unittest.TestCase):
+    def test_gate_is_excluded_even_if_present_in_repository_variable(self):
+        configured = bot.configured_exchanges("bingx,gate,gateio,gate.io,binance,lbank")
+        self.assertEqual(configured, ["bingx", "binance", "lbank"])
+        self.assertNotIn("gate", bot.EXCHANGES)
+        self.assertNotIn("gateio", bot.EXCHANGES)
+
+
 class CexMarketChangeTests(unittest.TestCase):
     def test_first_successful_market_snapshot_sets_baseline_without_alert_spam(self):
         client = mock.Mock()
