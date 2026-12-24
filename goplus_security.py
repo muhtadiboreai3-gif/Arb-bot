@@ -40,6 +40,9 @@ def parse_goplus_security(payload: Any, address: str) -> dict[str, Any]:
     buy_tax = _tax(row.get("buy_tax"))
     sell_tax = _tax(row.get("sell_tax"))
     transfer_tax = _tax(row.get("transfer_tax"))
+    mintable = _flag(row.get("is_mintable"))
+    transfer_pausable = _flag(row.get("transfer_pausable"))
+    slippage_modifiable = _flag(row.get("slippage_modifiable"))
     known = all(value is not None for value in (in_dex, honeypot, cannot_buy, cannot_sell, blacklisted, buy_tax, sell_tax, transfer_tax))
     blocked = bool(not in_dex or honeypot or cannot_buy or cannot_sell or blacklisted) if known else True
     return {
@@ -54,6 +57,9 @@ def parse_goplus_security(payload: Any, address: str) -> dict[str, Any]:
         "buy_tax": buy_tax,
         "sell_tax": sell_tax,
         "transfer_tax": transfer_tax,
+        "is_mintable": mintable,
+        "transfer_pausable": transfer_pausable,
+        "slippage_modifiable": slippage_modifiable,
     }
 
 
