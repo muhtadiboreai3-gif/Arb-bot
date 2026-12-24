@@ -166,6 +166,7 @@ def poll_commands(token: str, chat_id: str, state: dict[str, Any],
             send_message(history_text(db_path))
             handled += 1
         elif command == "/paper":
-            send_message(paper_summary_text(db_path))
+            from paper_observer import summary_text as delayed_paper_summary_text
+            send_message(delayed_paper_summary_text(db_path))
             handled += 1
     return handled

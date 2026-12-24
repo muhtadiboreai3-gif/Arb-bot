@@ -32,9 +32,13 @@ python arb_run.py
 
 الإعدادات الاختيارية: `CEX_CEX_ENABLED=1`، و`CEX_CEX_MIN_NET_PCT=0.5`، و`CEX_CEX_MAX_PAIRS=60`. تنبيهات CEX–CEX توضح أن أرصدة الحسابات وحالة الإيداع والسحب والتحويل غير مؤكدة؛ لا تعني قابلية التحويل ولا تنفذ أي صفقة.
 
-## تشغيل GitHub Actions
+## التشغيل: GitHub Actions أو VPS دائم
 
-يشغّل workflow الفحص كل خمس دقائق، بمهلة قصوى 20 دقيقة، وحد ميزانية مسح DEX مقداره 11 دقيقة لكل تشغيل. يشغّل اختبارات الانحدار قبل الماسح، ويستعيد ملف الحالة لتدوير الرموز وتطبيق فترات التهدئة.
+- GitHub Actions يبقى خياراً احتياطياً/تجريبياً بجدولة كل 20 دقيقة، وليس مناسباً لاقتناص فرص تختفي خلال ثوانٍ.
+- أضيف مشغّل VPS مستمر `persistent_runner.py` يعمل في عملية واحدة، يمنع التداخل بقفل نظامي، ويحافظ على حالة العملية. `ARB_LOOP_INTERVAL_SECONDS=15` يحدد أقل مهلة بعد انتهاء الفحص؛ لا يضمن دورة كاملة كل 15 ثانية إذا استغرق الفحص وقتاً أطول.
+- ملفات systemd ونموذج البيئة ومثبت Ubuntu موجودة في `deploy/`. لا يمكن تشغيل VPS من GitHub؛ يجب توفير خادم Linux، إعداد `/etc/arb-bot.env` محلياً، ثم تفعيل الخدمتين.
+- أضيف `market_ws.py` لاستقبال أفضل bid/ask العام عبر WebSockets من Binance وOKX وBybit لقائمة رموز محددة، مع إعادة اتصال وتخزين محلي مؤقت. هذه المرحلة تسجل بيانات WebSocket في cache مستقل ولا تستبدل بعدُ دفتر الأوامر/تأكيد السعر داخل محرك الفرص؛ لا تُستخدم cache كعرض قابل للتنفيذ ولا تُرسل فرصة اعتماداً عليها وحدها.
+- ابدأ بقائمة صغيرة في `WS_SYMBOLS` لتجنب حدود الاشتراك ومعدلات الرسائل. لا توجد حاجة لمفاتيح تداول؛ هذه الاتصالات عامة للقراءة فقط.
 
 يستخدم الماسح واجهة DexScreener مباشرة بالفعل، ويحافظ على عناوين CoinCarp التكميلية في ملف الحالة لمدة محدودة؛ لم تُضف مكتبة وسيطة أو تخزين لأسعار/عروض DEX لأنهما قد يصبحان قديمين قبل التأكيد النهائي.
 
@@ -201,3 +205,12 @@ The specialist review is integrated into the Telegram alert formatter in `arb_ru
 - For matching pools on BNB Chain and Ethereum, alerts/dashboard expose a Bitget Wallet DApp-browser link to the PancakeSwap token pair for manual review only.
 - No wallet account connection, private key, seed phrase, signature, approval, calldata, order submission or transfer is performed or stored.
 - Independently verify token contract, chain, quote, price impact, fees, liquidity and route in the wallet before any manual action.
+
+
+## Paper signal persistence and risk evidence
+
+- Every confirmed CEX-DEX and CEX-CEX signal is observed across subsequent scanner cycles. The ledger records whether it remains present after 15 seconds and snapshots its net spread at the first subsequent scan at/after 1 minute and 5 minutes.
+- Telegram `/paper` reports disappearance rates and strategy-level observations. This is quote persistence analysis, not order-fill simulation: it does not claim realized PnL or include execution latency, market impact, or actual fills.
+- A deterministic risk evidence summary combines the existing GoPlus, Honeypot.is and TokenSniffer parser results. Missing providers, incomplete simulations, and unreported owner controls remain unknown; the summary is evidence coverage, not a safety certification.
+- Automatic changes to profit thresholds or risk weights are intentionally disabled. Historical samples must be sufficiently numerous and validated out-of-sample before changing production acceptance rules.
+- WebSocket depth is now consumed by the executable-size VWAP path when a fresh, sufficiently deep snapshot exists: Binance partial depth-20, OKX books5, and Bybit orderbook.50. Missing, stale, crossed, or insufficient-depth snapshots fall back to REST/CCXT; the scanner never treats a partial book as a full fill. A dynamic watchlist ranks USDT spot markets by observed CEX volume and caps subscriptions (default 40). Coverage is limited to that watchlist and provider stream limits, not every listed market.

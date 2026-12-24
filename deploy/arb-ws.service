@@ -1,0 +1,23 @@
+[Unit]
+Description=Arbitrage public CEX WebSocket market data
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=arb-bot
+Group=arb-bot
+WorkingDirectory=/opt/arb-bot
+EnvironmentFile=/etc/arb-bot.env
+ExecStart=/opt/arb-bot/.venv/bin/python /opt/arb-bot/market_ws.py
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/arb-bot/state /tmp
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target

@@ -26,8 +26,10 @@ from price_sanity import compare_reference_price
 from advanced_scanners import triangular_ticker_leads
 from alert_intelligence import format_scan_diagnostic, select_triangular_alerts
 from sqlite_ledger import record_scan, record_opportunity, record_paper_trade, poll_commands
+from paper_observer import observe_scan, pending_symbols
 from announcement_monitor import fetch_official_announcements
 from openocean_quotes import parse_openocean_quote, supported_openocean_chain
+import market_ws
 try:
     import ccxt
 except ImportError:
@@ -572,8 +574,16 @@ def exchange_orderbook_limit(exchange: Any, requested: int) -> int:
 
 
 def orderbook_prices(exchange: Any, pair: str) -> tuple[float,float] | None:
-    """Return fillable quote-size VWAP per side; an unavailable side is zero."""
-    if not cap(exchange, "fetchOrderBook") or TRADE_SIZE <= 0: return None
+    """Return full-size VWAP; prefer fresh WS depth and fall back to REST depth."""
+    if TRADE_SIZE <= 0: return None
+    exchange_name = str(getattr(exchange, "id", "")).lower()
+    cached = market_ws.get_cached_depth(exchange_name, pair)
+    if cached:
+        bid = market_ws.vwap_quote(cached.get("bids", []), TRADE_SIZE)
+        ask = market_ws.vwap_quote(cached.get("asks", []), TRADE_SIZE)
+        if bid and ask and ask >= bid:
+            return bid, ask
+    if not cap(exchange, "fetchOrderBook"): return None
     try:
         book = retry_exchange_call(
             lambda: exchange.fetch_order_book(pair, limit=exchange_orderbook_limit(exchange, ORDERBOOK_DEPTH)),
@@ -608,8 +618,15 @@ def orderbook_prices(exchange: Any, pair: str) -> tuple[float,float] | None:
 
 
 def orderbook_sell_vwap(exchange: Any, pair: str, base_amount: float) -> float | None:
-    """Executable bid VWAP for the entire base quantity obtained from Kyber."""
-    if not cap(exchange, "fetchOrderBook") or base_amount <= 0: return None
+    """Executable bid VWAP; prefer fresh WebSocket depth, otherwise REST."""
+    if base_amount <= 0: return None
+    exchange_name = str(getattr(exchange, "id", "")).lower()
+    cached = market_ws.get_cached_depth(exchange_name, pair)
+    if cached:
+        value = market_ws.vwap_base(cached.get("bids", []), base_amount)
+        if value is not None:
+            return value
+    if not cap(exchange, "fetchOrderBook"): return None
     try:
         book = retry_exchange_call(
             lambda: exchange.fetch_order_book(pair, limit=exchange_orderbook_limit(exchange, ORDERBOOK_DEPTH)),
@@ -2497,6 +2514,38 @@ def coincarp_dex_universe(
     return eligible, watch_only
 
 
+def write_websocket_watchlist(books: dict) -> int:
+    """Publish a small, volume-ranked USDT spot watchlist for the WS sidecar."""
+    ranked: dict[str, float] = {}
+    for markets in (books or {}).values():
+        if not isinstance(markets, dict):
+            continue
+        for row in markets.values():
+            if not isinstance(row, (tuple, list)) or len(row) < 5:
+                continue
+            pair = str(row[4] or "").upper().strip()
+            if not pair.endswith("/USDT") or pair.count("/") != 1:
+                continue
+            base = pair.split("/", 1)[0]
+            if base in {"USDT", "USDC", "BUSD", "DAI", "FDUSD", "TUSD"}:
+                continue
+            volume = num(row[2])
+            if volume > ranked.get(pair, 0.0):
+                ranked[pair] = volume
+    limit = max(1, min(100, int(envf("WS_MAX_SYMBOLS", 40))))
+    chosen = sorted(ranked, key=lambda pair: ranked[pair], reverse=True)[:limit]
+    path = Path(env("ARB_WS_SYMBOLS_FILE", "state/ws_symbols.txt"))
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        tmp.write_text("\\n".join(chosen) + ("\\n" if chosen else ""), encoding="utf-8")
+        tmp.replace(path)
+    except OSError as exc:
+        print(f"websocket_watchlist_write_failed: {type(exc).__name__}", file=sys.stderr)
+        return 0
+    return len(chosen)
+
+
 def main() -> None:
     global BINGX_NETWORKS, COINCARP_ADDR
     if ccxt is None: print("ccxt missing: pip install ccxt",file=sys.stderr); sys.exit(1)
@@ -2509,6 +2558,8 @@ def main() -> None:
     bingx_listing_symbols = sorted(set(bingx_listing_symbols) | set(official_listing_symbols))
     cex_started=time.monotonic()
     books,exchanges,currencies=fetch_exchange_batch(EXCHANGES)
+    ws_watchlist_count = write_websocket_watchlist(books)
+    print(f"websocket_watchlist_symbols: {ws_watchlist_count}", flush=True)
     triangle_leads = triangular_ticker_leads(
         books, QUOTES, FEES, TRIANGULAR_MIN_NET_PCT, TRIANGULAR_MAX_LEADS
     ) if TRIANGULAR_ENABLED else []
@@ -2608,10 +2659,11 @@ def main() -> None:
         "ambiguous_rejected":0,"checked":0,"depth_rejected":0,"identity_rejected":0,
         "spread_rejected":0,"network_rejected":0,"candidates":0,"quote_cap":WALLET_MAX,"quote_confirmed":0}
     cool={str(k):num(v) for k,v in state["cool"].items()}
+    paper_watch_symbols = pending_symbols(SQLITE_LEDGER_PATH)
     plan_started=time.monotonic()
     pool_routes=[]; orderbook_requests={}
     for symbol in symbols:
-        if now-cool.get(symbol,0)<COOLDOWN_MIN*60:continue
+        if now-cool.get(symbol,0)<COOLDOWN_MIN*60 and symbol not in paper_watch_symbols:continue
         dex_symbol,mult=split_multiplier(symbol)
         for chain,pool in found.get(dex_symbol,{}).items():
             diag["pools"]+=1; kind=pool_tier(pool)
@@ -2752,7 +2804,8 @@ def main() -> None:
     by_coin={}
     for row in confirmed:
         if row[1] not in by_coin or row[0]>by_coin[row[1]][0]:by_coin[row[1]]=row
-    final=sorted(by_coin.values(),key=lambda row:-row[0])[:MAX_ALERTS]
+    paper_confirmed = list(by_coin.values())
+    final=sorted((row for row in by_coin.values() if now-cool.get(row[1],0)>=COOLDOWN_MIN*60),key=lambda row:-row[0])[:MAX_ALERTS]
     triangle_cool = state.setdefault("triangle_cool", {})
     triangle_alert_rows = select_triangular_alerts(
         triangle_leads, triangle_cool, now,
@@ -2799,6 +2852,19 @@ def main() -> None:
                 record_paper_trade(SQLITE_LEDGER_PATH, "cex-cex", "unknown", row["cool_key"], TRADE_SIZE, row["net_pct"])
         for row in triangle_alert_rows:
             record_opportunity(SQLITE_LEDGER_PATH, "triangular", "multi-asset", row["key"], None, "preliminary")
+        # Track whether each confirmed signal remains observable at +15s/+1m/+5m.
+        # These are quote snapshots, not fills or realized PnL.
+        paper_observations = [
+            {"kind": "cex-dex", "symbol": row[1], "route": f"{row[3]}:{row[4]}", "net_pct": row[0]}
+            for row in paper_confirmed
+        ]
+        paper_observations.extend(
+            {"kind": "cex-cex", "symbol": str(row.get("symbol") or "unknown"),
+             "route": str(row.get("cool_key") or ""), "net_pct": row["net_pct"]}
+            for row in cex_confirmed if row.get("net_pct") is not None
+        )
+        paper_recheck_stats = observe_scan(SQLITE_LEDGER_PATH, paper_observations, now=time.time())
+        print("paper_rechecks:", json.dumps(paper_recheck_stats, sort_keys=True), flush=True)
         record_scan(SQLITE_LEDGER_PATH, diag)
         handled = poll_commands(
             TG_TOKEN, TG_CHAT, state, SQLITE_LEDGER_PATH,
