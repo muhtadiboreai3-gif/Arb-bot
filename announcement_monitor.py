@@ -8,7 +8,7 @@ from context_agent import record_announcement
 OKX_URL = "https://www.okx.com/api/v5/support/announcements"
 BYBIT_URL = "https://api.bybit.com/v5/announcements/index"
 HEADERS = {"User-Agent": "arb-alert/5.0", "Accept": "application/json"}
-RELEVANT = re.compile(r"listing|delisting|deposit|withdraw|suspension|maintenance|network upgrade|wallet|trading halt|spot trading", re.I)
+RELEVANT = re.compile(r"listing|delisting|deposit|withdraw|suspension|maintenance|network upgrade|wallet|trading halt|spot trading|hack|exploit|security incident|breach|token unlock|vesting", re.I)
 LISTING = re.compile(r"listing|available for spot trading|spot trading", re.I)
 DELIST = re.compile(r"delisting|delisted|remove from spot|trading suspension", re.I)
 SYMBOL = re.compile(r"\(([A-Z0-9]{2,12})\)")
