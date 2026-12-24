@@ -45,7 +45,7 @@ def _save(exchange: str, symbol: str, bid: Any, ask: Any) -> None:
                        "ask": a, "ts": time.time()}
         snapshot = dict(_BOOKS)
     CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
-    tmp = CACHE_PATH.with_suffix(".tmp")
+    tmp = CACHE_PATH.with_name(CACHE_PATH.name + f".{exchange}.{threading.get_ident()}.tmp")
     tmp.write_text(json.dumps(snapshot, separators=(",", ":")), encoding="utf-8")
     tmp.replace(CACHE_PATH)
 
