@@ -21,6 +21,7 @@ from lbank_v3 import LBankV3
 from external_source_utils import parse_genesis_rows
 from goplus_security import apply_token_tax, parse_goplus_security
 from honeypot_is import parse_honeypot_result
+from tokensniffer_security import parse_tokensniffer_result
 from advanced_scanners import triangular_ticker_leads
 from alert_intelligence import format_scan_diagnostic, select_triangular_alerts
 from sqlite_ledger import record_scan, record_opportunity, poll_commands
@@ -178,6 +179,9 @@ HONEYPOT_ENABLED = env("HONEYPOT_ENABLED", "1") == "1"
 HONEYPOT_API_KEY = env("HONEYPOT_API_KEY", "").strip()
 HONEYPOT_MAX_TAX_PCT = max(0.0, min(100.0, envf("HONEYPOT_MAX_TAX_PCT", 10.0)))
 HONEYPOT_CACHE_TTL = max(60, envf("HONEYPOT_CACHE_TTL_SECONDS", 1800))
+TOKEN_SNIFFER_API_KEY = env("TOKEN_SNIFFER_API_KEY", "").strip()
+TOKEN_SNIFFER_MIN_SCORE = max(0, min(100, int(envf("TOKEN_SNIFFER_MIN_SCORE", 60))))
+TOKEN_SNIFFER_CACHE_TTL = max(300, envf("TOKEN_SNIFFER_CACHE_TTL_SECONDS", 3600))
 STATE_FILE = Path(env("STATE_FILE", "state.json"))
 SQLITE_LEDGER_PATH = env("SQLITE_LEDGER_PATH", "arb_ledger.sqlite3")
 TG_TOKEN, TG_CHAT = os.getenv("TELEGRAM_TOKEN", "").strip(), os.getenv("TELEGRAM_CHAT_ID", "").strip()
@@ -206,6 +210,7 @@ LIMITER_GENESIS = Limiter(1.0)
 LIMITER_GOPLUS = Limiter(0.5)
 GOPLUS_SECURITY_CACHE: dict[str, tuple[float, dict]] = {}
 HONEYPOT_SECURITY_CACHE: dict[tuple[str, int], tuple[float, dict]] = {}
+TOKEN_SNIFFER_SECURITY_CACHE: dict[tuple[str, int], tuple[float, dict]] = {}
 LIMITER_COINCARP = Limiter(1.0)
 
 CEX_DIAGNOSTICS: dict[str, dict] = {}
@@ -1908,6 +1913,42 @@ def get_honeypot_security(chain: str, address: str) -> dict:
     return result
 
 
+# -------------------- TokenSniffer optional paid risk cross-check --------------------
+TOKEN_SNIFFER_CHAIN_IDS = {
+    "ethereum": 1, "bsc": 56, "base": 8453, "polygon": 137,
+    "arbitrum": 42161, "avalanche": 43114,
+}
+
+def get_tokensniffer_security(chain: str, address: str) -> dict:
+    """Use TokenSniffer only when a paid API key is configured; unknown data fails closed."""
+    chain_id = TOKEN_SNIFFER_CHAIN_IDS.get(chain)
+    normalized = contract(address)
+    if not TOKEN_SNIFFER_API_KEY or chain_id is None:
+        return {"known": True, "blocked": False, "skipped": True}
+    if not normalized:
+        return {"known": False, "blocked": True, "reason": "invalid_contract"}
+    key = (normalized.lower(), chain_id)
+    cached = TOKEN_SNIFFER_SECURITY_CACHE.get(key)
+    now = time.time()
+    if cached and now - cached[0] < TOKEN_SNIFFER_CACHE_TTL:
+        return cached[1]
+    result = {"known": False, "blocked": True, "reason": "provider_unavailable"}
+    try:
+        response = requests.get(
+            f"https://tokensniffer.com/api/v2/tokens/{chain_id}/{normalized}",
+            params={"include_metrics": "true", "include_tests": "true", "block_until_ready": "true"},
+            headers={"Accept": "application/json", "X-API-Key": TOKEN_SNIFFER_API_KEY,
+                     "User-Agent": "arb-alert/5.0"},
+            timeout=15,
+        )
+        response.raise_for_status()
+        result = parse_tokensniffer_result(response.json(), TOKEN_SNIFFER_MIN_SCORE)
+    except Exception as exc:
+        print(f"TokenSniffer check unavailable ({type(exc).__name__})", file=sys.stderr)
+    TOKEN_SNIFFER_SECURITY_CACHE[key] = (now, result)
+    return result
+
+
 # -------------------- Actual read-only route quote --------------------
 DECIMALS_CACHE: dict[tuple[str,str],int] = {}
 
@@ -2423,6 +2464,12 @@ def main() -> None:
             if direction=="cex2dex" and ask<=0:continue
             preliminary=estimate_net(direction,ex,bid,ask,price,pool["liq"],risky,gas_cost(chain))
             if preliminary<threshold or preliminary<=0:continue
+            if TOKEN_SNIFFER_API_KEY and chain in TOKEN_SNIFFER_CHAIN_IDS:
+                ts_security = get_tokensniffer_security(chain, pool["addr"])
+                if not ts_security.get("known") or ts_security.get("blocked"):
+                    diag["tokensniffer_rejected"] = diag.get("tokensniffer_rejected", 0) + 1
+                    continue
+                pool["tokensniffer_security"] = ts_security
             if HONEYPOT_ENABLED and chain in HONEYPOT_CHAIN_IDS:
                 hp_security = get_honeypot_security(chain, pool["addr"])
                 if not hp_security.get("known") or hp_security.get("blocked"):
