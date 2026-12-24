@@ -331,7 +331,7 @@ NETWORKS = {
  "arbitrum": {"arbitrum","arbitrum one","arbitrum-one","arb"},
  "optimism": {"optimism","optimism mainnet","op","op mainnet"},
  "avalanche": {"avalanche","avalanche c-chain","avax c-chain","avaxc","avax"},
- "base": {"base","base mainnet"}, "linea": {"linea","linea mainnet"},
+ "base": {"base","base mainnet"}, "linea": {"linea","linea mainnet"}, "solana": {"solana","sol","spl","solana network"},
 }
 
 def net_to_chain(value: Any) -> str | None:
