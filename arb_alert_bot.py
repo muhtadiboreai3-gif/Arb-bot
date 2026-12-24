@@ -2811,7 +2811,7 @@ def main() -> None:
              "route": str(row.get("cool_key") or ""), "net_pct": row["net_pct"]}
             for row in cex_confirmed if row.get("net_pct") is not None
         )
-        paper_recheck_stats = observe_scan(SQLITE_LEDGER_PATH, paper_observations, now=now)
+        paper_recheck_stats = observe_scan(SQLITE_LEDGER_PATH, paper_observations, now=time.time())
         print("paper_rechecks:", json.dumps(paper_recheck_stats, sort_keys=True), flush=True)
         record_scan(SQLITE_LEDGER_PATH, diag)
         handled = poll_commands(
