@@ -65,6 +65,23 @@ def format_alert(row: tuple) -> str:
     if pool.get("url"):
         lines.append(str(pool["url"]))
 
+    # Security evidence coverage is shown separately from route profitability.
+    try:
+        from risk_agent import assess_security
+        risk_report = assess_security(
+            pool.get("goplus_security"), pool.get("honeypot_security"),
+            pool.get("tokensniffer_security"), pool.get("owner_controls")
+        )
+        risk_label = "محجوب بإشارة خطر" if risk_report["blocked"] else (
+            "بيانات مكتملة بلا إشارة حظر" if risk_report["status"] == "reviewed_no_flags"
+            else "بيانات أمان غير مكتملة"
+        )
+        lines.append(f"🛡️ وكيل المخاطر: {risk_label} | اكتمال الأدلة {risk_report['confidence']}/100")
+        if risk_report["reasons"]:
+            lines.append("أسباب/نواقص الأمان: " + "؛ ".join(risk_report["reasons"][:3]))
+    except Exception as exc:
+        print(f"risk agent review skipped ({type(exc).__name__})")
+
     # Deterministic specialist agents review the already-confirmed row only.
     # Their score is advisory and cannot alter eligibility or calculated profit.
     try:
