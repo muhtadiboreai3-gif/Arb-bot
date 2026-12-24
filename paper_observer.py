@@ -46,19 +46,19 @@ def observe_scan(path: str | Path, opportunities: Iterable[dict[str, Any]],
     counts = {"new": 0, "seen": 0, "vanished_15s": 0, "rechecked_1m": 0, "rechecked_5m": 0}
     with _db(path) as db:
         rows = db.execute(
-            "SELECT id,signal_key,first_seen,seen_15s,net_1m,net_5m FROM paper_signals WHERE status='pending'"
+            "SELECT id,kind,symbol,route,first_seen,seen_15s,net_1m,net_5m FROM paper_signals WHERE status='pending'"
         ).fetchall()
-        pending = {r[1]: r for r in rows}
+        pending = {"|".join((str(r[1]),str(r[2]),str(r[3]))): r for r in rows}
         for key, item in current.items():
             row = pending.get(key)
             if row is None:
                 db.execute(
                     "INSERT OR IGNORE INTO paper_signals(signal_key,kind,symbol,route,first_seen,last_seen,initial_net_pct,last_net_pct) VALUES(?,?,?,?,?,?,?,?)",
-                    (key,item["kind"],item["symbol"],item["route"],stamp,stamp,item["net"],item["net"])
+                    (f"{key}|{stamp:.6f}",item["kind"],item["symbol"],item["route"],stamp,stamp,item["net"],item["net"])
                 )
                 counts["new"] += 1
                 continue
-            signal_id, _, first, seen15, net1, net5 = row
+            signal_id, _, _, _, first, seen15, net1, net5 = row
             age = max(0.0, stamp - first)
             if age >= 15 and seen15 is None:
                 db.execute("UPDATE paper_signals SET seen_15s=1 WHERE id=?", (signal_id,))
@@ -75,7 +75,7 @@ def observe_scan(path: str | Path, opportunities: Iterable[dict[str, Any]],
         for key, row in pending.items():
             if key in current:
                 continue
-            signal_id, _, first, seen15, _, _ = row
+            signal_id, _, _, _, first, seen15, _, _ = row
             age = stamp - first
             if age >= 300 and seen15 is not None:
                 db.execute("UPDATE paper_signals SET status='vanished_after_15s' WHERE id=?",
