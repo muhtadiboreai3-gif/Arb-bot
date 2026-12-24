@@ -95,10 +95,19 @@ def _single_agent_review_alerts(alerts: list[str]) -> list[str]:
         return original
 
 
+# All nine specialist roles have independent optional LLM credentials.
+# The six scoring roles remain deterministic authorities; their LLM peers only
+# provide separate evidence-based commentary and cannot change numeric scores.
 AGENT_ROLES = {
     "security": "وكيل المخاطر والأمان",
     "route": "وكيل الشبكة والمسار",
     "data": "وكيل جودة البيانات",
+    "net_profit": "وكيل تدقيق الربح الصافي",
+    "liquidity_depth": "وكيل عمق السيولة",
+    "market_activity": "وكيل نشاط السوق",
+    "pool_maturity": "وكيل عمر مجمع التداول",
+    "route_consistency": "وكيل اتساق الشبكة والمسار",
+    "token_identity": "وكيل هوية العقد والرمز",
 }
 
 
@@ -114,18 +123,15 @@ def _agent_request(role: str, payload: list[dict[str, Any]]) -> dict[int, str]:
     api_url = os.getenv(f"{prefix}_API_URL", "").strip() or API_URL
     model = os.getenv(f"{prefix}_MODEL", "").strip() or os.getenv("OPENROUTER_MODEL", "").strip() or DEFAULT_MODEL
     role_instructions = {
-        "security": (
-            "راجع فقط إشارات مخاطر العملة والعقد والسيولة التي تظهر صراحة في التنبيه. "
-            "لا تدّع أن العملة آمنة أو خبيثة دون دليل صريح."
-        ),
-        "route": (
-            "راجع فقط الشبكة، العقد، منصة CEX، الإيداع والسحب، ورسوم التحويل. "
-            "لا تستنتج أن الإيداع أو السحب متاح إذا لم يذكر التنبيه ذلك."
-        ),
-        "data": (
-            "راجع فقط حداثة الأسعار، عمق دفتر الأوامر، جودة بيانات السيولة والحجم، "
-            "والتكاليف المذكورة. لا تخترع أرقاماً ولا تعِد حساب الربح."
-        ),
+        "security": "راجع إشارات مخاطر العملة والعقد والضرائب وقابلية البيع؛ لا تصدر حكماً دون دليل.",
+        "route": "راجع الشبكات والعقد وتوافق CEX/DEX وحالة الإيداع والسحب؛ لا تفترض توفرهما.",
+        "data": "راجع حداثة الأسعار ومصدرها واكتمال البيانات والتكاليف؛ لا تخترع قيماً.",
+        "net_profit": "دقق فقط في اكتمال أدلة صافي الربح والرسوم والغاز والانزلاق المذكورة؛ لا تعِد الحساب ولا تستبدل الرقم المحسوب.",
+        "liquidity_depth": "راجع سيولة المجمع وعمق دفتر الأوامر وحجم الصفقة؛ لا تستنتج قابلية تنفيذ غير مثبتة.",
+        "market_activity": "راجع حجم التداول والمعاملات وحداثة النشاط ومصدرها؛ لا تخلط الحجم المعلن بالحجم القابل للتنفيذ.",
+        "pool_maturity": "راجع عمر المجمع واستمراريته وأي نقص في بيانات العمر؛ لا تعتبر العمر وحده ضماناً.",
+        "route_consistency": "راجع تطابق الشبكة والعقد والزوج واتجاه المسار بين CEX وDEX؛ لا تفترض توافر التحويل.",
+        "token_identity": "راجع تطابق عنوان العقد والرمز والشبكة؛ أي نقص يجب وصفه كبيانات غير مؤكدة لا كهوية سليمة.",
     }
     system_prompt = (
         "أنت " + AGENT_ROLES[role] + "، وكيل مراجعة متخصص مستقل ضمن نظام مراجعة متعدد الوكلاء. "
@@ -170,7 +176,7 @@ def _agent_request(role: str, payload: list[dict[str, Any]]) -> dict[int, str]:
 
 
 def review_alerts_multi_agent(alerts: list[str]) -> list[str]:
-    """Three independent AI reviewers plus a deterministic supervisor.
+    """Nine independent AI specialist reviewers plus a deterministic supervisor.
 
     Partial provider failures never discard an alert or erase successful notes.
     """
