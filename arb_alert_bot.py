@@ -1925,9 +1925,6 @@ def confirmed_solana_net(direction: str,exchange: str,symbol: str,pool: dict,bid
     if direction=="dex2cex":
         out,route_cost=jupiter_quote(stable,addr,int(Decimal(str(TRADE_SIZE))*Decimal(10)**stable_dec))
         token_amount=out/(10**decimals)/multiplier
-        if security is not None:
-            token_amount=apply_token_tax(token_amount, security.get("buy_tax"))
-            token_amount=apply_token_tax(token_amount, security.get("transfer_tax"))
         actual_bid=orderbook_sell_vwap(exchange_obj,pair,token_amount)
         if not actual_bid: raise ValueError("CEX bid depth cannot fill Jupiter output")
         usd=token_amount*actual_bid*(1-fee)
@@ -1953,6 +1950,9 @@ def confirmed_net(direction: str,exchange: str,symbol: str,chain: str,pool: dict
     if direction=="dex2cex":
         out,route_cost=kyber_quote(chain,stable,addr,int(Decimal(str(TRADE_SIZE))*Decimal(10)**stable_dec))
         token_amount=out/(10**decimals)/multiplier
+        if security is not None:
+            token_amount=apply_token_tax(token_amount, security.get("buy_tax"))
+            token_amount=apply_token_tax(token_amount, security.get("transfer_tax"))
         actual_bid=orderbook_sell_vwap(exchange_obj,pair,token_amount)
         if not actual_bid: raise ValueError("CEX bid depth cannot fill Kyber output")
         usd=token_amount*actual_bid*(1-fee)
