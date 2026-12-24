@@ -32,11 +32,11 @@ def format_alert(row: tuple) -> str:
 
     lines = [
         f"🔔 {symbol} | شراء من: {buy} | بيع إلى: {sell}",
-        f"صافي مؤكد بعد عرض DEX الفعلي وعمق دفتر أوامر CEX: {actual:+.2f}%",
+        f"صافي تقديري بعد عرض سعر DEX وعمق دفتر أوامر CEX: {actual:+.2f}%",
         f"{cex} (متوسط تعبئة لحجم الصفقة): bid {bid:.8g} / ask {ask:.8g}",
         f"سعر DEX الأولي {price:.8g} | السيولة ${m.num(pool.get('liq')):,.0f} | حجم 24س ${m.num(pool.get('vol')):,.0f} | عمر المجمع {m.num(pool.get('age_h')):.0f} ساعة",
         f"الشبكة: {chain_name} | العقد: {pool.get('addr', '')}",
-        "✅ عنوان العقد مطابق لهوية CoinGecko؛ لا يُرسل التنبيه إلا بعد تأكيد قابلية التنفيذ وصافي الربح.",
+        "✅ عنوان العقد مطابق لهوية CoinGecko؛ السعر يتغير بسرعة وقابلية التنفيذ غير مضمونة.",
     ]
 
     if m.REQUIRE_CONFIRMED_NETWORK:
