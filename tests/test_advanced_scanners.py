@@ -38,7 +38,7 @@ class TriangularDiscoveryTests(unittest.TestCase):
         books = {"alpha": {
             "AAA": (2.0, 2.01, 1, 1, "AAA/USDT"),
             "BBB": (1.0, 1.01, 1, 1, "BBB/AAA"),
-            "BBBQ": (3.0, 3.01, 1, 1, "BBB/USDT"),
+            "BBBQ": (1.9, 1.91, 1, 1, "BBB/USDT"),
         }}
         self.assertEqual(
             triangular_ticker_leads(books, {"USDT"}, {"alpha": 0}, minimum_net_pct=1),
