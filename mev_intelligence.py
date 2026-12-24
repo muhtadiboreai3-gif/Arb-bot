@@ -176,7 +176,8 @@ def watch_chain(chain: str, ws_url: str, rpc_url: str, seconds: int = 210) -> di
                 stats["errors"] += 1
     finally:
         try:
-            ws.send(json.dumps({"jsonrpc": "2.0", "id": 2, "method": "eth_unsubscribe", "params": [subscription_id]}))
+            if "subscription_id" in locals():
+                ws.send(json.dumps({"jsonrpc": "2.0", "id": 2, "method": "eth_unsubscribe", "params": [subscription_id]}))
         except Exception:
             pass
         ws.close()
@@ -191,14 +192,15 @@ def main() -> int:
     if not wss or not https:
         print("MEV observer skipped: MEV_WSS_URLS_JSON and MEV_RPC_URLS_JSON are required.")
         return 0
-    duration = int(os.getenv("MEV_MONITOR_SECONDS", "210"))
+    duration = int(os.getenv("MEV_MONITOR_SECONDS", "180"))
+    per_chain = max(10, min(45, duration // max(1, len(wss))))
     for chain, ws_url in wss.items():
         rpc_url = https.get(chain)
         if not isinstance(ws_url, str) or not ws_url.startswith("wss://") or not isinstance(rpc_url, str) or not rpc_url.startswith("https://"):
             print(f"{chain}: skipped (valid wss:// and https:// endpoints required)")
             continue
         try:
-            stats = watch_chain(chain, ws_url, rpc_url, duration)
+            stats = watch_chain(chain, ws_url, rpc_url, per_chain)
             print(f"{chain}: {json.dumps(stats, sort_keys=True)}")
         except Exception as exc:
             print(f"{chain}: observer error {type(exc).__name__}: {str(exc)[:180]}")
