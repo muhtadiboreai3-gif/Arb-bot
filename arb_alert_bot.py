@@ -1067,9 +1067,7 @@ def track_cex_market_changes(state: dict, exchanges: dict) -> tuple[list[str], l
             continue
         current = set()
         for market in markets.values():
-            if not isinstance(market, dict) or market.get("active") is False:
-                continue
-            if market.get("spot") is False or market.get("type") not in (None, "spot"):
+            if not is_spot_market(market, str(market.get("symbol") or "")):
                 continue
             if str(market.get("quote") or "").upper() not in QUOTES:
                 continue
@@ -1279,6 +1277,16 @@ def parse_coincarp_page_count(document: str) -> int:
     return max(1, min(500, max(page_numbers, default=1)))
 
 
+def coincarp_page_batch(page_count: int, cursor: int, limit: int) -> tuple[list[int], int]:
+    """Return a bounded circular page batch and the next page cursor."""
+    count = max(1, int(page_count))
+    start = min(count, max(1, int(cursor)))
+    batch_size = min(count, max(1, int(limit)))
+    pages = [((start - 1 + offset) % count) + 1 for offset in range(batch_size)]
+    next_cursor = ((start - 1 + batch_size) % count) + 1
+    return pages, next_cursor
+
+
 def parse_coincarp_list_html(document: str) -> list[dict]:
     parser = _CoinCarpListParser()
     parser.feed(document or "")
@@ -1396,17 +1404,26 @@ def load_coincarp(state: dict, cex_symbols: set[str]) -> tuple[set[str], dict[st
         fresh: dict[str, dict] = {}
         successful_pages = 0
         expected_pages = 0
+        meme_next_cursor: int | None = None
         for url in COINCARP_LIST_PAGES:
             try:
                 first_html = fetch_coincarp_html(url)
                 page_urls = [url]
                 if url.rstrip("/") == "https://www.coincarp.com/category/memes":
                     page_count = parse_coincarp_page_count(first_html)
-                    page_urls.extend(
-                        f"https://www.coincarp.com/category/memes/pn_{page}.html"
-                        for page in range(2, page_count + 1)
+                    cursor = int(num(cache.get("meme_page_cursor")) or 1)
+                    pages, meme_next_cursor = coincarp_page_batch(
+                        page_count, cursor, COINCARP_MAX_LIST_PAGES
                     )
-                    print(f"CoinCarp meme pagination: {page_count} pages", file=sys.stderr)
+                    page_urls = [
+                        url if page == 1 else f"https://www.coincarp.com/category/memes/pn_{page}.html"
+                        for page in pages
+                    ]
+                    print(
+                        f"CoinCarp meme pagination: {page_count} total; "
+                        f"batch={pages[0]}-{pages[-1]} ({len(pages)} pages)",
+                        file=sys.stderr,
+                    )
                 expected_pages += len(page_urls)
                 for page_url in page_urls:
                     try:
@@ -1423,17 +1440,23 @@ def load_coincarp(state: dict, cex_symbols: set[str]) -> tuple[set[str], dict[st
             except Exception as exc:
                 print(f"CoinCarp list unavailable ({type(exc).__name__})", file=sys.stderr)
         if fresh:
+            merged = {
+                str(item.get("slug")): item
+                for item in old_assets if isinstance(item, dict) and item.get("slug")
+            }
+            for slug, item in fresh.items():
+                previous = merged.get(slug)
+                if previous and previous.get("symbol") and not item.get("symbol"):
+                    item["symbol"] = previous["symbol"]
+                merged[slug] = item
+            cache["assets"] = list(merged.values())
             if expected_pages > 0 and successful_pages == expected_pages:
-                cache["assets"] = list(fresh.values())
-                cache["fetched_at"] = now
-            else:
-                merged = {str(item.get("slug")): item for item in old_assets if isinstance(item, dict) and item.get("slug")}
-                for slug, item in fresh.items():
-                    previous = merged.get(slug)
-                    if previous and previous.get("symbol") and not item.get("symbol"):
-                        item["symbol"] = previous["symbol"]
-                    merged[slug] = item
-                cache["assets"] = list(merged.values())
+                if meme_next_cursor is not None:
+                    cache["meme_page_cursor"] = meme_next_cursor
+                    if meme_next_cursor == 1:
+                        cache["fetched_at"] = now
+                else:
+                    cache["fetched_at"] = now
             cache["details"] = details
         elif old_assets:
             print("CoinCarp unavailable; using cached discovery listings", file=sys.stderr)
