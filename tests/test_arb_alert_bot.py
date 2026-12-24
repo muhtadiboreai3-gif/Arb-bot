@@ -1,10 +1,12 @@
 import base64
 import importlib
+import io
 import sys
 import threading
 import time
 import unittest
 from pathlib import Path
+from contextlib import redirect_stderr
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -702,6 +704,28 @@ class LiquidityVolumeTests(unittest.TestCase):
             pools = bot.dex_pools("ABC")
         self.assertEqual(pools["solana"]["liq"], 0)
         self.assertEqual(pools["solana"]["txn"], 0)
+
+
+class OrderbookFailureDiagnosticTests(unittest.TestCase):
+    def test_provider_error_detail_is_logged_once_per_exchange(self):
+        class BadRequest(Exception):
+            pass
+
+        class FakeExchange:
+            id = "htx"
+            has = {"fetchOrderBook": True}
+            def fetch_order_book(self, pair, limit=20):
+                raise BadRequest("invalid symbol format from provider")
+
+        exchange = FakeExchange()
+        output = io.StringIO()
+        with mock.patch.object(bot, "ORDERBOOK_ERROR_LOGGED", set()), redirect_stderr(output):
+            self.assertIsNone(bot.orderbook_prices(exchange, "ABC/USDT"))
+            self.assertIsNone(bot.orderbook_prices(exchange, "DEF/USDT"))
+        logged = output.getvalue()
+        self.assertIn("BadRequest", logged)
+        self.assertIn("invalid symbol format from provider", logged)
+        self.assertEqual(logged.count("order book unavailable"), 1)
 
 
 class OrderbookBatchTests(unittest.TestCase):

@@ -238,6 +238,9 @@ TOKEN_SNIFFER_SECURITY_CACHE: dict[tuple[str, int], tuple[float, dict]] = {}
 LIMITER_COINCARP = Limiter(1.0)
 
 CEX_DIAGNOSTICS: dict[str, dict] = {}
+# Emit one detailed order-book error per exchange per scan to avoid log floods
+# while retaining the provider's useful rejection message for diagnosis.
+ORDERBOOK_ERROR_LOGGED: set[str] = set()
 COINCARP_ADDR: dict[str, dict[str, list[str]]] = {}
 EXCHANGE_REQUEST_NAMES: dict[str, str] = {}
 
@@ -568,7 +571,15 @@ def orderbook_prices(exchange: Any, pair: str) -> tuple[float,float] | None:
             str(getattr(exchange, "id", "cex")), "order book",
         )
     except Exception as exc:
-        print(f"{exchange.id} order book unavailable ({type(exc).__name__})", file=sys.stderr)
+        exchange_id = str(getattr(exchange, "id", "cex"))
+        if exchange_id not in ORDERBOOK_ERROR_LOGGED:
+            ORDERBOOK_ERROR_LOGGED.add(exchange_id)
+            detail = " ".join(str(exc).split())[:240]
+            print(
+                f"{exchange_id} order book unavailable "
+                f"({type(exc).__name__}; {detail or 'no provider detail'})",
+                file=sys.stderr,
+            )
         return None
     def vwap(levels):
         remaining, base_filled = TRADE_SIZE, 0.0
