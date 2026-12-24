@@ -136,10 +136,10 @@ jobs:
           GAS_ETHEREUM_MULT: ${{ vars.GAS_ETHEREUM_MULT }}
           MIN_NET_PCT: "0"
           MAX_SPREAD_PCT: ${{ vars.MAX_SPREAD_PCT }}
-          MIN_LIQUIDITY_USD: "25000"
-          MIN_DEX_VOLUME_24H: "50000"
+          MIN_LIQUIDITY_USD: "0"
+          MIN_DEX_VOLUME_24H: "0"
           MIN_CEX_VOLUME_24H: "0"
-          MIN_TXNS_24H: "100"
+          MIN_TXNS_24H: "0"
           MIN_AGE_HOURS: "24"
           BLOCKLIST: ${{ vars.BLOCKLIST }}
           MEME_MODE: "0"
