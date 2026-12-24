@@ -26,6 +26,7 @@ from price_sanity import compare_reference_price
 from advanced_scanners import triangular_ticker_leads
 from alert_intelligence import format_scan_diagnostic, select_triangular_alerts
 from sqlite_ledger import record_scan, record_opportunity, record_paper_trade, poll_commands
+from paper_observer import observe_scan
 from announcement_monitor import fetch_official_announcements
 from openocean_quotes import parse_openocean_quote, supported_openocean_chain
 try:
@@ -2799,6 +2800,19 @@ def main() -> None:
                 record_paper_trade(SQLITE_LEDGER_PATH, "cex-cex", "unknown", row["cool_key"], TRADE_SIZE, row["net_pct"])
         for row in triangle_alert_rows:
             record_opportunity(SQLITE_LEDGER_PATH, "triangular", "multi-asset", row["key"], None, "preliminary")
+        # Track whether each confirmed signal remains observable at +15s/+1m/+5m.
+        # These are quote snapshots, not fills or realized PnL.
+        paper_observations = [
+            {"kind": "cex-dex", "symbol": row[1], "route": f"{row[3]}:{row[4]}", "net_pct": row[0]}
+            for row in final
+        ]
+        paper_observations.extend(
+            {"kind": "cex-cex", "symbol": str(row.get("symbol") or "unknown"),
+             "route": str(row.get("cool_key") or ""), "net_pct": row["net_pct"]}
+            for row in cex_confirmed if row.get("net_pct") is not None
+        )
+        paper_recheck_stats = observe_scan(SQLITE_LEDGER_PATH, paper_observations, now=now)
+        print("paper_rechecks:", json.dumps(paper_recheck_stats, sort_keys=True), flush=True)
         record_scan(SQLITE_LEDGER_PATH, diag)
         handled = poll_commands(
             TG_TOKEN, TG_CHAT, state, SQLITE_LEDGER_PATH,
