@@ -112,6 +112,9 @@ MAX_ALERTS = max(1, int(envf("MAX_ALERTS", 15)))
 CEX_CEX_ENABLED = env("CEX_CEX_ENABLED", "1") == "1"
 CEX_CEX_MIN_NET_PCT = max(0.0, envf("CEX_CEX_MIN_NET_PCT", 0.5))
 CEX_CEX_MAX_PAIRS = max(1, min(250, int(envf("CEX_CEX_MAX_PAIRS", 60))))
+TRIANGULAR_ENABLED = env("TRIANGULAR_ENABLED", "1") == "1"
+TRIANGULAR_MIN_NET_PCT = envf("TRIANGULAR_MIN_NET_PCT", 0.2)
+TRIANGULAR_MAX_LEADS = max(1, min(500, int(envf("TRIANGULAR_MAX_LEADS", 100))))
 MAX_MARKETS_PER_EXCHANGE = max(1, int(envf("MAX_MARKETS_PER_EXCHANGE", 2500)))
 ORDERBOOK_DEPTH = max(1, min(500, int(envf("ORDERBOOK_DEPTH", 100))))
 BUDGET_MIN, COOLDOWN_MIN = max(1, envf("RUN_BUDGET_MIN", 4)), envf("COOLDOWN_MIN", 60)
@@ -2443,6 +2446,7 @@ def main() -> None:
     else:print("no new BingX listing/delisting notices or verified high-net opportunities")
     stage_timings["alert_delivery_seconds"]=round(time.monotonic()-alert_started,3)
     diag["cex_cex_candidates"]=len(cex_routes); diag["cex_cex_confirmed"]=len(cex_confirmed)
+    diag["triangular_ticker_leads"]=len(triangle_leads)
     diag["bingx_announcement_alerts"]=len(bingx_announcement_alerts)
     diag["bingx_listing_priority_symbols"]=len(bingx_listing_symbols)
     diag["low_liquidity_pools_seen"]=sum(1 for rows in found.values() for pool in rows.values() if num(pool.get("liq"))<10000)
