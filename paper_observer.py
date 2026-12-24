@@ -77,7 +77,7 @@ def observe_scan(path: str | Path, opportunities: Iterable[dict[str, Any]],
                 continue
             signal_id, _, first, seen15, _, _ = row
             if stamp - first >= 15:
-                db.execute("UPDATE paper_signals SET seen_15s=0,status='vanished' WHERE id=?",
+                db.execute("UPDATE paper_signals SET seen_15s=0,status='vanished' WHERE id=? AND seen_15s IS NULL",
                            (signal_id,))
                 counts["vanished_15s"] += 1
     return counts
