@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#0f1c22">
+<title>لوحة الأربيتراج</title>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:#eef2f3;--card:#fff;--ink:#12242b;--mute:#5d7078;--buy:#0b7a63;--sell:#b0472f;--line:#d5dee1}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1c22;--card:#172930;--ink:#e6eef0;--mute:#93a8af;--buy:#4fd1b0;--sell:#ff9a7d;--line:#2a414a}}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "IBM Plex Sans Arabic",sans-serif}
+main{max-width:620px;margin:auto;padding:16px}
+h1{font-size:1.4rem;margin:0}
+#status,.meta{color:var(--mute);font-size:.85rem}
+#status.bad{color:var(--sell);font-weight:700}
+input{width:100%;box-sizing:border-box;margin:12px 0;padding:10px;font:inherit;background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:8px}
+article{background:var(--card);border-radius:10px;padding:12px;margin-bottom:10px}
+.top,.route{display:flex;justify-content:space-between;gap:8px}
+.top b{font-size:1.2rem}
+.net{color:var(--buy);font-weight:700}
+.route{margin:8px 0;border-block:1px dashed var(--line);padding:8px 0}
+.route div:last-child{text-align:left}
+.buy{color:var(--buy)}.sell{color:var(--sell)}
+a{color:inherit}.addr{direction:ltr;word-break:break-all}
+.notice{background:var(--card);padding:10px;border-radius:8px;margin:12px 0}
+</style>
+</head>
+<body>
+<main>
+<h1>لوحة الأربيتراج</h1>
+<div id="status">جارٍ التحميل…</div>
+<input id="q" placeholder="ابحث عن عملة" aria-label="ابحث عن عملة">
+<div id="list"></div>
+<p class="meta">اللوحة للمراقبة فقط. الأرقام تقديرية وقت الفحص وليست ضماناً للتنفيذ. تحقق من توفر الإيداع والسحب والشبكة والرسوم لدى المنصة قبل أي تحويل.</p>
+</main>
+<script>
+let data={items:[]};
+const $=id=>document.getElementById(id);
+function el(tag,text,cls){const e=document.createElement(tag);if(text!=null)e.textContent=text;if(cls)e.className=cls;return e}
+const when=t=>new Date(t*1000).toLocaleString('ar-EG');
+function side(label,name,price,cls){const d=el('div');d.append(el('div',label,cls),el('b',name));if(Number.isFinite(Number(price))&&price!=null)d.append(el('div',String(Number(price).toPrecision(8)),'meta'));return d}
+function render(){
+ const q=$('q').value.trim().toUpperCase(),list=$('list');list.textContent='';
+ const rows=(data.items||[]).filter(x=>String(x.symbol||'').toUpperCase().includes(q));
+ if(!rows.length){list.append(el('p','لا توجد فرص مسجلة'+(q?' لهذه العملة.':' بعد. ستظهر هنا عند اكتشافها.')));return}
+ for(const x of rows){
+  const a=el('article'),top=el('div',null,'top'),route=el('div',null,'route');
+  top.append(el('b',x.symbol||'—'),el('span','صافي تقديري '+Number(x.net||0).toFixed(2)+'%','net'));
+  route.append(side('شراء',x.buy,x.buyPrice,'buy'),side('بيع',x.sell,x.sellPrice,'sell'));
+  a.append(top,route,el('div','المسار: '+(x.kind||'—')+' | الشبكة: '+(x.chain||'—')+' | '+when(x.time),'meta'));
+  if(x.liquidity!=null)a.append(el('div','سيولة $'+Math.round(x.liquidity)+' | حجم 24 ساعة $'+Math.round(x.volume||0),'meta'));
+  if(x.risky||x.networkChecked===false||x.networkMatch===false||(x.kind==='cex-dex'&&!x.depositWithdrawChecked))a.append(el('div','تنبيه: توجد مخاطر أو أن توافق الشبكة/الإيداع والسحب غير مؤكد.','meta'));
+  if(x.contract)a.append(el('div',x.contract,'meta addr'));
+  if(typeof x.url==='string'&&x.url.startsWith('https://')){const l=el('a','عرض المجمع');l.href=x.url;l.target='_blank';l.rel='noopener noreferrer';a.append(l)}
+  list.append(a);
+ }
+}
+async function load(){
+ try{
+  const r=await fetch('data.json?'+Date.now(),{cache:'no-store'});if(!r.ok)throw new Error('HTTP '+r.status);data=await r.json();
+  const late=!data.updated||Date.now()/1000-Number(data.updated)>1800,s=$('status');
+  const label=data.status==='failed'||!data.ok?'آخر فحص فشل':late?'آخر تحديث قديم':'آخر فحص اكتمل بنجاح';
+  s.textContent=label+' | آخر تحديث '+(data.updated?when(data.updated):'غير متاح')+' | منصات '+(data.exchanges??'—')+' | عملات (أكبر منصة) '+(data.symbols??'—')+' | فرص آخر فحص '+(data.found??0);
+  s.className=data.status==='failed'||!data.ok||late?'bad':'';
+ }catch(e){$('status').textContent='لا توجد بيانات منشورة بعد. شغّل الفحص من GitHub Actions.';$('status').className='bad'}
+ render();
+}
+$('q').oninput=render;load();setInterval(load,60000);
+</script>
+</body>
+</html>
