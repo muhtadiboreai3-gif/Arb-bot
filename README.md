@@ -129,3 +129,28 @@ This is a conservative provider-based screen, not an audit or guarantee that a t
 - `arbincept/bsc-arbitrage-scanner`: MIT-licensed BSC/Kyber/GoPlus/DexScreener research scanner. Its published code treats missing GoPlus data as zero tax/clean and does not reject unknown liquidity; this bot deliberately uses stricter fail-closed handling instead.
 - `almienava/crypto-arbitrage-scanner`: README describes the Arbitradar hosted product, AI confidence claims and future API/webhook roadmap; no verifiable source-level feed interface was identified. Not scraped or treated as a data API.
 - `BitMorphX/crypto_arbitrage_tracker_alert`: Apache-2.0 ticker-price demo limited to top-50 assets and Binance/Coinbase/Kraken; it compares spot ticker prices without order-book VWAP, transfer status, DEX routes or full cost accounting. Its alert logic is not suitable as an arbitrage confirmation engine.
+
+
+## تكامل منظومة وكلاء الذكاء الاصطناعي (قراءة فقط)
+
+أضيف ملف `agent_ecosystem.py` لتوثيق القدرات والتكاملات الممكنة بطريقة صريحة وآمنة. شغّله عبر:
+
+```bash
+python agent_ecosystem.py
+python -m unittest discover -s tests -v
+```
+
+**الموصلات المتاحة بالفعل عبر CCXT في الماسح عند وجود المنصة في `EXCHANGES`:**
+- OKX وBinance وKraken وBingX: بيانات الأسواق ودفاتر الأوامر ضمن خط المسح الحالي؛ لا حاجة إلى تشغيل Agent Trade Kit/CLI منفصل لتكرار نفس جلب البيانات.
+- OKX Agent Trade Kit وBinance Agent Skills وKraken CLI وBingX AI: مسجلة كخيارات تكامل أصلية، لكن لم تُثبت حزمها ولا تُربط مفاتيحها. لا يتم استدعاء أدواتها التجارية.
+
+**طبقة الوكيل وأطر العمل:**
+- OpenRouter AI advisory الحالي هو طبقة المراجعة الاختيارية بعد التحقق الحتمي؛ لا يكتشف الأسعار ولا يقرر أهلية الفرصة.
+- ElizaOS وOlas وVirtuals وGriffain وWayfinder مسجلة كأطر/خدمات خارجية للدراسة؛ لم يتم تضمين runtimes الخاصة بها في عملية Python أو تشغيل وكلاء مستقلين منها.
+
+**المنصات التجارية ومشاريع GitHub:**
+- ArbitrageScanner يبقى موصلاً اختيارياً عبر مفتاحه إذا كانت واجهة الحساب والخطة تدعمها. SuperBots وPionex وCryptohopper وHaasOnline وBitsgap و3Commas مسجلة كمنتجات خارجية غير متصلة؛ لا توجد مفاتيح أو عقود API مفترضة.
+- مستودعات GitHub المذكورة مسجلة كمراجع فقط. Freqtrade/FreqAI وJesse مراجع للبحث والاختبار الخلفي، وليسا محرك تنفيذ داخل هذا الماسح.
+- لا ننسخ كوداً غير مرخص أو غير مدقق، ولا نستورد مفاتيح أو إعدادات من مستودعات عامة.
+
+**حدود الأمان:** لا أوامر شراء/بيع، لا توقيع معاملات، لا سحب أو تحويل أموال. Gate.io مستبعد من قائمة المنصات حتى لو ظهر ضمن متغير البيئة. لا يعني إدراج اسم خدمة أنها متصلة بحساب أو أن API الخاص بها مفعّل.
