@@ -116,8 +116,8 @@ FEES = {x: envf(f"{x.upper()}_FEE_PCT", DEFAULT_CEX_FEE) for x in EXCHANGES}
 DEX_FEE, SLIPPAGE = envf("DEX_FEE_PCT", .25), envf("SLIPPAGE_PCT", .5)
 EXTRA_COST, ETH_GAS_MULT = envf("EXTRA_COST_USDT", .5), envf("GAS_ETHEREUM_MULT", 6)
 MIN_NET, MAX_SPREAD = envf("MIN_NET_PCT", 5), envf("MAX_SPREAD_PCT", 30)
-MIN_LIQ, MIN_VOL = envf("MIN_LIQUIDITY_USD", 25000), envf("MIN_DEX_VOLUME_24H", 50000)
-MIN_CEX_VOL, MIN_TXNS = envf("MIN_CEX_VOLUME_24H", 0), int(envf("MIN_TXNS_24H", 100))
+MIN_LIQ, MIN_VOL = envf("MIN_LIQUIDITY_USD", 0), envf("MIN_DEX_VOLUME_24H", 0)
+MIN_CEX_VOL, MIN_TXNS = envf("MIN_CEX_VOLUME_24H", 0), int(envf("MIN_TXNS_24H", 0))
 MIN_AGE_H = envf("MIN_AGE_HOURS", 24)
 MEME_MODE = env("MEME_MODE", "0") == "1"
 MEME_MIN_LIQ, MEME_MIN_VOL = envf("MEME_MIN_LIQ_USD", 0), envf("MEME_MIN_VOL_USD", 0)
@@ -1958,7 +1958,7 @@ def pool_tier(pool: dict) -> str | None:
     if MEME_MODE:
         if pool["liq"]>=MEME_MIN_LIQ and pool["vol"]>=MEME_MIN_VOL and pool["txn"]>=MEME_MIN_TXNS and pool["age_h"]>=MEME_MIN_AGE_H: return "risky"
         return None
-    if pool["liq"]>=MIN_LIQ and pool["vol"]>=MIN_VOL and pool["txn"]>=MIN_TXNS and pool["age_h"]>=MIN_AGE_H: return "normal"
+    if pool["liq"]>=MIN_LIQ and pool["age_h"]>=MIN_AGE_H: return "normal"
     return None
 
 
