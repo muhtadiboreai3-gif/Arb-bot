@@ -562,12 +562,20 @@ def fetch_exchange_batch(requested_exchanges: list[str]) -> tuple[dict,dict,dict
     return books, exchanges, currencies
 
 
+def exchange_orderbook_limit(exchange: Any, requested: int) -> int:
+    """Return a provider-compatible order-book depth without reducing depth unnecessarily."""
+    if str(getattr(exchange, "id", "")).lower() == "htx":
+        supported = (5, 10, 20, 150)
+        return next((depth for depth in supported if depth >= requested), supported[-1])
+    return requested
+
+
 def orderbook_prices(exchange: Any, pair: str) -> tuple[float,float] | None:
     """Return fillable quote-size VWAP per side; an unavailable side is zero."""
     if not cap(exchange, "fetchOrderBook") or TRADE_SIZE <= 0: return None
     try:
         book = retry_exchange_call(
-            lambda: exchange.fetch_order_book(pair, limit=ORDERBOOK_DEPTH),
+            lambda: exchange.fetch_order_book(pair, limit=exchange_orderbook_limit(exchange, ORDERBOOK_DEPTH)),
             str(getattr(exchange, "id", "cex")), "order book",
         )
     except Exception as exc:
@@ -603,7 +611,7 @@ def orderbook_sell_vwap(exchange: Any, pair: str, base_amount: float) -> float |
     if not cap(exchange, "fetchOrderBook") or base_amount <= 0: return None
     try:
         book = retry_exchange_call(
-            lambda: exchange.fetch_order_book(pair, limit=ORDERBOOK_DEPTH),
+            lambda: exchange.fetch_order_book(pair, limit=exchange_orderbook_limit(exchange, ORDERBOOK_DEPTH)),
             str(getattr(exchange, "id", "cex")), "sell order book",
         )
     except Exception as exc:
