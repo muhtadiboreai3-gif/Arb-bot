@@ -31,6 +31,15 @@ class PaperObserverTests(unittest.TestCase):
             self.assertEqual(report["vanished_15s"],0)
             self.assertEqual(report["vanished_pct"],0.0)
 
+    def test_same_route_can_start_a_new_observation_after_prior_cycle_finishes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "paper.sqlite"
+            signal = [{"kind":"cex-dex","symbol":"ABC","route":"bsc","net_pct":1.0}]
+            observe_scan(db,signal,now=100)
+            observe_scan(db,signal,now=405)
+            observe_scan(db,signal,now=500)
+            self.assertEqual(summary(db)["count"],2)
+
     def test_marks_missing_signal_as_vanished_after_15s(self):
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp) / "paper.sqlite"
