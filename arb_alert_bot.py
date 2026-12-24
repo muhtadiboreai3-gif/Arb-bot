@@ -73,7 +73,13 @@ unknown_chains = [x for x in CHAINS if x not in CHAIN_CONFIG]
 if unknown_chains: print("chains missing CHAIN_CONFIG_JSON:", ",".join(unknown_chains), file=sys.stderr)
 CHAINS = [x for x in CHAINS if x in CHAIN_CONFIG]
 
-EXCHANGES = [x.strip().lower() for x in env("EXCHANGES", "bingx,binance,bybit,okx,kucoin,gate,lbank,kraken,coinbase").split(",") if x.strip()]
+_configured_exchanges = [x.strip().lower() for x in env("EXCHANGES", "bingx,binance,bybit,okx,kucoin,lbank,kraken,coinbase").split(",") if x.strip()]
+# Gate.io is intentionally excluded from every scan path, even if a repository
+# variable still lists it. This prevents accidental market/order-book requests.
+_DISABLED_EXCHANGES = {"gate", "gateio"}
+EXCHANGES = [x for x in _configured_exchanges if x not in _DISABLED_EXCHANGES]
+if len(EXCHANGES) != len(_configured_exchanges):
+    print("Gate.io scan disabled by configuration; removed from exchange universe", flush=True)
 QUOTES = {x.strip().upper() for x in env("QUOTE_CURRENCIES", "USDT").split(",") if x.strip()}
 TRADE_SIZE = envf("TRADE_SIZE", 10)
 DEFAULT_CEX_FEE = envf("DEFAULT_CEX_FEE_PCT", 0.1)
