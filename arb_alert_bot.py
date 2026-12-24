@@ -26,7 +26,7 @@ from price_sanity import compare_reference_price
 from advanced_scanners import triangular_ticker_leads
 from alert_intelligence import format_scan_diagnostic, select_triangular_alerts
 from sqlite_ledger import record_scan, record_opportunity, record_paper_trade, poll_commands
-from paper_observer import observe_scan
+from paper_observer import observe_scan, pending_symbols
 from announcement_monitor import fetch_official_announcements
 from openocean_quotes import parse_openocean_quote, supported_openocean_chain
 import market_ws
@@ -2659,10 +2659,11 @@ def main() -> None:
         "ambiguous_rejected":0,"checked":0,"depth_rejected":0,"identity_rejected":0,
         "spread_rejected":0,"network_rejected":0,"candidates":0,"quote_cap":WALLET_MAX,"quote_confirmed":0}
     cool={str(k):num(v) for k,v in state["cool"].items()}
+    paper_watch_symbols = pending_symbols(SQLITE_LEDGER_PATH)
     plan_started=time.monotonic()
     pool_routes=[]; orderbook_requests={}
     for symbol in symbols:
-        if now-cool.get(symbol,0)<COOLDOWN_MIN*60:continue
+        if now-cool.get(symbol,0)<COOLDOWN_MIN*60 and symbol not in paper_watch_symbols:continue
         dex_symbol,mult=split_multiplier(symbol)
         for chain,pool in found.get(dex_symbol,{}).items():
             diag["pools"]+=1; kind=pool_tier(pool)
@@ -2803,7 +2804,8 @@ def main() -> None:
     by_coin={}
     for row in confirmed:
         if row[1] not in by_coin or row[0]>by_coin[row[1]][0]:by_coin[row[1]]=row
-    final=sorted(by_coin.values(),key=lambda row:-row[0])[:MAX_ALERTS]
+    paper_confirmed = list(by_coin.values())
+    final=sorted((row for row in by_coin.values() if now-cool.get(row[1],0)>=COOLDOWN_MIN*60),key=lambda row:-row[0])[:MAX_ALERTS]
     triangle_cool = state.setdefault("triangle_cool", {})
     triangle_alert_rows = select_triangular_alerts(
         triangle_leads, triangle_cool, now,
@@ -2854,7 +2856,7 @@ def main() -> None:
         # These are quote snapshots, not fills or realized PnL.
         paper_observations = [
             {"kind": "cex-dex", "symbol": row[1], "route": f"{row[3]}:{row[4]}", "net_pct": row[0]}
-            for row in final
+            for row in paper_confirmed
         ]
         paper_observations.extend(
             {"kind": "cex-cex", "symbol": str(row.get("symbol") or "unknown"),
