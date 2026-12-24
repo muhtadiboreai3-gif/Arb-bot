@@ -73,7 +73,16 @@ unknown_chains = [x for x in CHAINS if x not in CHAIN_CONFIG]
 if unknown_chains: print("chains missing CHAIN_CONFIG_JSON:", ",".join(unknown_chains), file=sys.stderr)
 CHAINS = [x for x in CHAINS if x in CHAIN_CONFIG]
 
-EXCHANGES = [x.strip().lower() for x in env("EXCHANGES", "bingx,binance,bybit,okx,kucoin,gate,lbank,kraken,coinbase").split(",") if x.strip()]
+DISABLED_EXCHANGES = {"gate", "gateio", "gate.io"}
+def configured_exchanges(raw: str) -> list[str]:
+    """Parse exchange IDs while enforcing the explicit Gate.io exclusion."""
+    return list(dict.fromkeys(
+        exchange for exchange in (x.strip().lower() for x in raw.split(","))
+        if exchange and exchange not in DISABLED_EXCHANGES
+    ))
+
+EXCHANGES = configured_exchanges(env("EXCHANGES", "bingx,binance,bybit,okx,kucoin,lbank,kraken,coinbase"))
+
 QUOTES = {x.strip().upper() for x in env("QUOTE_CURRENCIES", "USDT").split(",") if x.strip()}
 TRADE_SIZE = envf("TRADE_SIZE", 10)
 DEFAULT_CEX_FEE = envf("DEFAULT_CEX_FEE_PCT", 0.1)
@@ -282,7 +291,7 @@ def cap(exchange: Any, method: str) -> bool:
 def exchange_id(requested: str) -> str:
     if ccxt is None: return requested
     known = set(getattr(ccxt, "exchanges", []))
-    aliases = {"gateio":"gate", "coinbaseadvanced":"coinbase"}
+    aliases = {"coinbaseadvanced":"coinbase"}
     if requested in known: return requested
     return aliases.get(requested, requested) if aliases.get(requested, requested) in known else requested
 
@@ -780,8 +789,7 @@ def cex_cex_confirmed_net(candidate: dict, buy_depth: tuple | None,
 def format_cex_cex_alert(candidate: dict, net_pct: float) -> str:
     exchange_names = {
         "bingx": "BingX", "binance": "Binance", "bybit": "Bybit",
-        "okx": "OKX", "kucoin": "KuCoin", "gate": "Gate.io",
-        "gateio": "Gate.io", "lbank": "LBank", "kraken": "Kraken",
+        "okx": "OKX", "kucoin": "KuCoin", "lbank": "LBank", "kraken": "Kraken",
         "coinbase": "Coinbase",
     }
     buy_exchange = exchange_names.get(str(candidate["buy_exchange"]).lower(), candidate["buy_exchange"])
@@ -802,9 +810,7 @@ def format_cex_cex_alert(candidate: dict, net_pct: float) -> str:
 
 
 def cex_fee_pct(exchange: str) -> float:
-    # CCXT renamed Gate.io's ID to "gate"; honor either configuration spelling.
-    aliases = {"gate": "gateio"}
-    return FEES.get(exchange, FEES.get(aliases.get(exchange, ""), DEFAULT_CEX_FEE))
+    return FEES.get(exchange, DEFAULT_CEX_FEE))
 
 
 # BingX's signed capital configuration returns explicit deposit/withdraw flags and contract addresses.
@@ -970,7 +976,7 @@ def track_cex_market_changes(state: dict, exchanges: dict) -> tuple[list[str], l
     new_symbols: set[str] = set()
     alerts: list[str] = []
     display = {"bingx":"BingX","binance":"Binance","bybit":"Bybit","okx":"OKX",
-               "kucoin":"KuCoin","gate":"Gate.io","gateio":"Gate.io","lbank":"LBank",
+               "kucoin":"KuCoin","lbank":"LBank",
                "kraken":"Kraken","coinbase":"Coinbase"}
     for exchange_id, client in exchanges.items():
         markets = getattr(client, "markets", {}) or {}
@@ -1869,7 +1875,7 @@ def save_state(state: dict) -> None:
 def format_alert(row: tuple) -> str:
     _,symbol,exchange,chain,direction = row[:5]
     exchange_names={"bingx":"BingX","binance":"Binance","bybit":"Bybit","okx":"OKX",
-                    "kucoin":"KuCoin","gate":"Gate.io","lbank":"LBank","kraken":"Kraken","coinbase":"Coinbase"}
+                    "kucoin":"KuCoin","lbank":"LBank","kraken":"Kraken","coinbase":"Coinbase"}
     cex=exchange_names.get(str(exchange).lower(),str(exchange))
     dex_name="Jupiter" if CHAIN_CONFIG.get(chain,{}).get("solana") else "KyberSwap"
     dex=f"{dex_name} ({CHAIN_CONFIG.get(chain,{}).get('name',chain)})"
