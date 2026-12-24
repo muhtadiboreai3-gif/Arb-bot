@@ -27,6 +27,7 @@ from advanced_scanners import triangular_ticker_leads
 from alert_intelligence import format_scan_diagnostic, select_triangular_alerts
 from sqlite_ledger import record_scan, record_opportunity, record_paper_trade, poll_commands
 from announcement_monitor import fetch_official_announcements
+from openocean_quotes import parse_openocean_quote, supported_openocean_chain
 try:
     import ccxt
 except ImportError:
@@ -173,6 +174,7 @@ CG_BASE = env("COINGECKO_API_BASE", "https://api.coingecko.com/api/v3").rstrip("
 KYBER_BASE = env("KYBER_API_BASE", "https://aggregator-api.kyberswap.com").rstrip("/")
 JUPITER_BASE = env("JUPITER_API_BASE", "https://api.jup.ag/swap/v2").rstrip("/")
 JUPITER_KEY = env("JUPITER_API_KEY", "")
+OPENOCEAN_ENABLED = env("OPENOCEAN_ENABLED", "0") == "1"
 BIRDEYE_KEY = env("BIRDEYE_API_KEY", "").strip()
 ARBITRAGESCANNER_KEY = env("ARBITRAGESCANNER_API_KEY", "").strip()
 ARBITRAGESCANNER_BASE = "https://b2b.api.arbitragescanner.io/api/screener-v3/v1"
@@ -2005,6 +2007,42 @@ def kyber_quote(chain: str,token_in: str,token_out: str,amount: int) -> tuple[in
     return int(out),cost
 
 
+def openocean_quote(chain: str, token_in: str, token_out: str, amount: int) -> tuple[int, float]:
+    """Request a read-only price quote only; never call swap/swap_quote endpoints."""
+    chain_code = supported_openocean_chain(chain)
+    if not OPENOCEAN_ENABLED or not chain_code or amount <= 0:
+        raise ValueError("OpenOcean quote is disabled or chain is unsupported")
+    LIMITER_KYBER.wait()
+    data = http_json(
+        "GET", f"https://open-api.openocean.finance/v4/{chain_code}/quote",
+        params={
+            "inTokenAddress": token_in, "outTokenAddress": token_out,
+            "amountDecimals": str(amount), "gasPriceDecimals": "1000000000",
+            "slippage": "1",
+        },
+        headers={"Accept": "application/json", "User-Agent": "arb-alert/5.0"},
+        timeout=25,
+    )
+    return parse_openocean_quote(data, amount)
+
+
+def evm_quote(chain: str, token_in: str, token_out: str, amount: int) -> tuple[int, float]:
+    """Compare quote-only providers and return the highest validated output."""
+    quotes = []
+    try:
+        quotes.append(kyber_quote(chain, token_in, token_out, amount))
+    except Exception as exc:
+        print(f"KyberSwap quote unavailable ({type(exc).__name__})", file=sys.stderr)
+    if OPENOCEAN_ENABLED:
+        try:
+            quotes.append(openocean_quote(chain, token_in, token_out, amount))
+        except Exception as exc:
+            print(f"OpenOcean quote unavailable ({type(exc).__name__})", file=sys.stderr)
+    if not quotes:
+        raise ValueError("no validated EVM DEX quote provider available")
+    return max(quotes, key=lambda item: item[0])
+
+
 def jupiter_quote(token_in: str,token_out: str,amount: int) -> tuple[int,float]:
     if amount<=0 or not solana_address(token_in) or not solana_address(token_out):
         raise ValueError("invalid Jupiter quote amount or mint")
@@ -2056,7 +2094,7 @@ def confirmed_net(direction: str,exchange: str,symbol: str,chain: str,pool: dict
     if chain == "bsc" and GOPLUS_ENABLED and (not isinstance(security, dict) or not security.get("known") or security.get("blocked")):
         raise ValueError("BSC token security is unknown or blocked by GoPlus")
     if direction=="dex2cex":
-        out,route_cost=kyber_quote(chain,stable,addr,int(Decimal(str(TRADE_SIZE))*Decimal(10)**stable_dec))
+        out,route_cost=evm_quote(chain,stable,addr,int(Decimal(str(TRADE_SIZE))*Decimal(10)**stable_dec))
         token_amount=out/(10**decimals)/multiplier
         if security is not None:
             token_amount=apply_token_tax(token_amount, security.get("buy_tax"))
@@ -2069,7 +2107,7 @@ def confirmed_net(direction: str,exchange: str,symbol: str,chain: str,pool: dict
         if security is not None:
             amount=apply_token_tax(amount, security.get("transfer_tax"))
             amount=apply_token_tax(amount, security.get("sell_tax"))
-        out,route_cost=kyber_quote(chain,addr,stable,int(Decimal(str(amount))*Decimal(10)**decimals))
+        out,route_cost=evm_quote(chain,addr,stable,int(Decimal(str(amount))*Decimal(10)**decimals))
         usd=out/(10**stable_dec)
     network_cost=max(gas_cost(chain),route_cost)
     safety=execution_slippage(bool(pool.get("risky")))
