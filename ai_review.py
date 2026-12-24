@@ -202,7 +202,7 @@ def review_alerts_multi_agent(alerts: list[str]) -> list[str]:
             lines = [f"🧠 مراجعة AI متعددة الوكلاء ({len(notes)}/{len(AGENT_ROLES)}):"]
             lines.extend(f"• {label}: {note}" for label, note in notes)
             lines.append("⚠️ تقييم استشاري فقط؛ لا يغيّر الربح أو أهلية الفرصة ولا يؤكد التنفيذ.")
-            reviewed[index] = selected[index] + "\\n" + "\\n".join(lines)
+            reviewed[index] = selected[index] + "\n" + "\n".join(lines)
 
     if failures:
         print("AI specialist agent partial failure: " + ", ".join(failures), file=sys.stderr)
