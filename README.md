@@ -159,6 +159,23 @@ When `OPENROUTER_API_KEY` is configured, the scheduled scanner can run three ind
 
 A deterministic supervisor merges only short notes returned by the specialists. Partial provider failures do not remove alerts. The AI layer cannot discover candidates, change prices or net profit, change eligibility, suppress alerts, or execute trades. The feature is enabled in the GitHub Actions workflow with `AI_MULTI_AGENT_ENABLED=1`; it makes up to three OpenRouter requests per alert batch, so provider usage may incur API charges. If the key is absent or the provider fails, original alerts are preserved and the deterministic scanner continues.
 
+## Independent API credentials for each AI specialist
+
+All nine language-model specialists can use separate API credentials and OpenAI-compatible endpoints:
+- Security: `AI_SECURITY_API_KEY`, `AI_SECURITY_API_URL`, `AI_SECURITY_MODEL`.
+- Route: `AI_ROUTE_API_KEY`, `AI_ROUTE_API_URL`, `AI_ROUTE_MODEL`.
+- Data quality: `AI_DATA_API_KEY`, `AI_DATA_API_URL`, `AI_DATA_MODEL`.
+- Net-profit evidence: `AI_NET_PROFIT_API_KEY`, `AI_NET_PROFIT_API_URL`, `AI_NET_PROFIT_MODEL`.
+- Liquidity depth: `AI_LIQUIDITY_DEPTH_API_KEY`, `AI_LIQUIDITY_DEPTH_API_URL`, `AI_LIQUIDITY_DEPTH_MODEL`.
+- Market activity: `AI_MARKET_ACTIVITY_API_KEY`, `AI_MARKET_ACTIVITY_API_URL`, `AI_MARKET_ACTIVITY_MODEL`.
+- Pool maturity: `AI_POOL_MATURITY_API_KEY`, `AI_POOL_MATURITY_API_URL`, `AI_POOL_MATURITY_MODEL`.
+- Route consistency: `AI_ROUTE_CONSISTENCY_API_KEY`, `AI_ROUTE_CONSISTENCY_API_URL`, `AI_ROUTE_CONSISTENCY_MODEL`.
+- Token identity: `AI_TOKEN_IDENTITY_API_KEY`, `AI_TOKEN_IDENTITY_API_URL`, `AI_TOKEN_IDENTITY_MODEL`.
+
+Each role-specific key overrides `OPENROUTER_API_KEY`; when a role-specific key is absent, that reviewer falls back to the shared OpenRouter key/model/endpoint. The six numeric scoring agents remain deterministic and authoritative; their six LLM counterparts add commentary only and cannot alter scores, prices, net profit or eligibility. The nine role-specific API URLs must expose the OpenAI-compatible `/chat/completions` request/response format. Store keys only under GitHub Settings → Secrets and variables → Actions → Secrets; store non-secret endpoint/model values under Variables. Never paste keys into source files or chat. The six deterministic scoring agents continue to run without any LLM API keys; their matching AI reviewers are optional advisory layers.
+
+The API reviews remain advisory only. Provider failures preserve the original alert; no AI provider can create opportunities, change profit/eligibility, or trade.
+
 ## Premium-style strategy and specialist-agent review (Spot / read-only)
 
 This implementation is inspired by publicly described scanner techniques; it is an independent implementation, not copied proprietary source code.
