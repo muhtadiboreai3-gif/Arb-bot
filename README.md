@@ -205,3 +205,12 @@ The specialist review is integrated into the Telegram alert formatter in `arb_ru
 - For matching pools on BNB Chain and Ethereum, alerts/dashboard expose a Bitget Wallet DApp-browser link to the PancakeSwap token pair for manual review only.
 - No wallet account connection, private key, seed phrase, signature, approval, calldata, order submission or transfer is performed or stored.
 - Independently verify token contract, chain, quote, price impact, fees, liquidity and route in the wallet before any manual action.
+
+
+## Paper signal persistence and risk evidence
+
+- Every confirmed CEX-DEX and CEX-CEX signal is observed across subsequent scanner cycles. The ledger records whether it remains present after 15 seconds and snapshots its net spread at the first subsequent scan at/after 1 minute and 5 minutes.
+- Telegram `/paper` reports disappearance rates and strategy-level observations. This is quote persistence analysis, not order-fill simulation: it does not claim realized PnL or include execution latency, market impact, or actual fills.
+- A deterministic risk evidence summary combines the existing GoPlus, Honeypot.is and TokenSniffer parser results. Missing providers, incomplete simulations, and unreported owner controls remain unknown; the summary is evidence coverage, not a safety certification.
+- Automatic changes to profit thresholds or risk weights are intentionally disabled. Historical samples must be sufficiently numerous and validated out-of-sample before changing production acceptance rules.
+- WebSocket books are currently used for freshness diagnostics only. The scanner's executable-size and depth calculations continue to rely on REST/CCXT order books and confirmed DEX quotes until exchange-specific snapshot/delta reconstruction and parity tests are complete.
