@@ -65,6 +65,8 @@ jobs:
           JUPITER_API_KEY: ${{ secrets.JUPITER_API_KEY }}
           BIRDEYE_API_KEY: ${{ secrets.BIRDEYE_API_KEY }}
           ARBITRAGESCANNER_API_KEY: ${{ secrets.ARBITRAGESCANNER_API_KEY }}
+          GENESIS_API_KEY: ${{ secrets.GENESIS_API_KEY }}
+          GENESIS_DEX_ENABLED: "1"
           COINCARP_DISCOVERY: "1"
           COINGECKO_API_BASE: ${{ vars.COINGECKO_API_BASE }}
           KYBER_API_BASE: ${{ vars.KYBER_API_BASE }}
