@@ -15,7 +15,7 @@ import arb_alert_bot as m
 
 EXCHANGE_NAMES = {
     "bingx": "BingX", "binance": "Binance", "bybit": "Bybit", "okx": "OKX",
-    "kucoin": "KuCoin", "gate": "Gate.io", "lbank": "LBank", "kraken": "Kraken",
+    "kucoin": "KuCoin", "lbank": "LBank", "kraken": "Kraken",
     "coinbase": "Coinbase",
 }
 
