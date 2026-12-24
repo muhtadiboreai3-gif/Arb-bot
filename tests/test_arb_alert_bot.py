@@ -227,7 +227,7 @@ class DexQueryDiagnosticsTests(unittest.TestCase):
         # One worker makes the budget boundary deterministic: ALPHA starts,
         # then the budget expires before BETA and GAMMA can start.
         with mock.patch.multiple(bot, BUDGET_MIN=1, THREADS=1, DIAG_EVERY_MIN=0), \
-             mock.patch.object(bot.time, "monotonic", side_effect=[0.0, 0.0, 61.0, 61.0, 62.0]), \
+             mock.patch.object(bot, "time", mock.Mock(monotonic=mock.Mock(side_effect=[0.0, 0.0, 61.0, 61.0, 62.0]))), \
              mock.patch.object(bot, "dex_pools", return_value={}):
             metrics = bot.scan_dex_queries(todo, found, state, 100.0)
 
