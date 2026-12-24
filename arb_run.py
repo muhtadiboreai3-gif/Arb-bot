@@ -82,6 +82,12 @@ def format_alert(row: tuple) -> str:
     except Exception as exc:
         print(f"risk agent review skipped ({type(exc).__name__})")
 
+    try:
+        from context_agent import format_context
+        lines.append(format_context(symbol))
+    except Exception as exc:
+        print(f"announcement context review skipped ({type(exc).__name__})")
+
     # Deterministic specialist agents review the already-confirmed row only.
     # Their score is advisory and cannot alter eligibility or calculated profit.
     try:
