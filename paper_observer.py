@@ -76,8 +76,12 @@ def observe_scan(path: str | Path, opportunities: Iterable[dict[str, Any]],
             if key in current:
                 continue
             signal_id, _, first, seen15, _, _ = row
-            if stamp - first >= 15:
-                db.execute("UPDATE paper_signals SET seen_15s=0,status='vanished' WHERE id=? AND seen_15s IS NULL",
+            age = stamp - first
+            if age >= 300 and seen15 is not None:
+                db.execute("UPDATE paper_signals SET status='vanished_after_15s' WHERE id=?",
+                           (signal_id,))
+            elif age >= 15 and seen15 is None:
+                db.execute("UPDATE paper_signals SET seen_15s=0,status='vanished' WHERE id=?",
                            (signal_id,))
                 counts["vanished_15s"] += 1
     return counts
