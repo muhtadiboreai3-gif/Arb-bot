@@ -21,7 +21,36 @@ class ExchangeConfigurationTests(unittest.TestCase):
         self.assertNotIn("gateio", bot.EXCHANGES)
 
 
+class CoinCarpPaginationTests(unittest.TestCase):
+    def test_page_batch_advances_without_exceeding_limit(self):
+        pages, next_cursor = bot.coincarp_page_batch(17, 1, 5)
+        self.assertEqual(pages, [1, 2, 3, 4, 5])
+        self.assertEqual(next_cursor, 6)
+
+    def test_page_batch_wraps_and_resumes_circularly(self):
+        pages, next_cursor = bot.coincarp_page_batch(7, 6, 3)
+        self.assertEqual(pages, [6, 7, 1])
+        self.assertEqual(next_cursor, 2)
+
+    def test_page_batch_caps_to_total_page_count(self):
+        pages, next_cursor = bot.coincarp_page_batch(2, 1, 50)
+        self.assertEqual(pages, [1, 2])
+        self.assertEqual(next_cursor, 1)
+
+
 class CexMarketChangeTests(unittest.TestCase):
+    def test_market_change_watch_ignores_derivatives_and_unknown_market_types(self):
+        client = mock.Mock()
+        client.markets = {
+            "AAA/USDT": {"symbol":"AAA/USDT","base":"AAA","quote":"USDT","spot":True,"type":"spot","active":True},
+            "PERP/USDT:USDT": {"symbol":"PERP/USDT:USDT","base":"PERP","quote":"USDT","spot":True,"type":"swap","active":True},
+            "UNKNOWN/USDT": {"symbol":"UNKNOWN/USDT","base":"UNKNOWN","quote":"USDT","active":True},
+        }
+        state = {}
+        _, alerts = bot.track_cex_market_changes(state, {"alpha":client})
+        self.assertEqual(state["cex_market_watch"]["alpha"], ["AAA"])
+        self.assertFalse(any("PERP" in alert or "UNKNOWN" in alert for alert in alerts))
+
     def test_first_successful_market_snapshot_sets_baseline_without_alert_spam(self):
         client = mock.Mock()
         client.markets = {"AAA/USDT":{"base":"AAA","quote":"USDT","spot":True,"active":True}}
