@@ -47,7 +47,7 @@ def format_telegram_card(
     )
     lines = [
         f"⚡ فرصة {strategy} | {symbol} ({chain})",
-        f"• الشراء: {buy_venue} → البيع: {sell_venue}",
+        f"• شراء من: {buy_venue} | بيع إلى: {sell_venue}",
         f"• حجم مرجعي للحساب: ${size:,.2f} (ليس أمراً منفذاً)",
         f"• صافي الربح التقديري: ${net_usd:+,.4f} ({net_pct:+.2f}%)",
         cost_line + f" | الحد الأدنى المطلوب: {float(required_min_pct):.2f}%",
