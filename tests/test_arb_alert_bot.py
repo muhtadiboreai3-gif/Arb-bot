@@ -1171,3 +1171,64 @@ class CexCexArbitrageTests(unittest.TestCase):
         with mock.patch.multiple(bot, CEX_CEX_ENABLED=True, CEX_CEX_MIN_NET_PCT=0,
                                  TRADE_SIZE=10, EXTRA_COST=0, BLOCKLIST={"USDC"}):
             self.assertEqual(bot.cex_cex_candidates(books), [])
+
+
+
+class SafetyRegressionTests(unittest.TestCase):
+    def test_spot_classifier_rejects_derivatives_including_spot_lookalike_symbols(self):
+        self.assertTrue(bot.is_spot_market({"type": "spot", "active": True}, "ABC/USDT"))
+        self.assertTrue(bot.is_spot_market({"spot": True, "active": True}, "ABC/USDT"))
+        for market, symbol in (
+            ({"type": "swap", "spot": False, "active": True}, "ABC/USDT:USDT"),
+            ({"type": "future", "active": True}, "ABC/USDT"),
+            ({"type": "option", "active": True}, "ABC/USDT"),
+            ({"type": "spot", "spot": False, "active": True}, "ABC/USDT"),
+            ({"type": "spot", "active": False}, "ABC/USDT"),
+            ({}, "ABC/USDT"),
+        ):
+            with self.subTest(market=market, symbol=symbol):
+                self.assertFalse(bot.is_spot_market(market, symbol))
+
+    def test_failed_dex_lookup_is_queued_then_removed_after_successful_retry(self):
+        state = {"nodex": {}, "dex_retry_queue": []}
+        found = {"ALPHA": {}}
+        with mock.patch.multiple(bot, BUDGET_MIN=1, THREADS=1, DIAG_EVERY_MIN=0), \
+             mock.patch.object(bot, "dex_pools", side_effect=RuntimeError("temporary provider outage")):
+            first = bot.scan_dex_queries(["ALPHA"], found, state, 100.0)
+
+        self.assertEqual(first["dex_lookup_failures"], 1)
+        self.assertEqual(state["dex_retry_queue"], ["ALPHA"])
+        self.assertNotIn("ALPHA", state["nodex"])
+
+        recovered = {"bsc": {"symbol": "ALPHA"}}
+        with mock.patch.multiple(bot, BUDGET_MIN=1, THREADS=1, DIAG_EVERY_MIN=0), \
+             mock.patch.object(bot, "dex_pools", return_value=recovered):
+            second = bot.scan_dex_queries(["ALPHA"], found, state, 200.0)
+
+        self.assertEqual(second["dex_lookup_failures"], 0)
+        self.assertEqual(state["dex_retry_queue"], [])
+        self.assertEqual(found["ALPHA"], recovered)
+
+    def test_coincarp_watch_only_assets_never_enter_cex_market_universe(self):
+        with mock.patch.object(bot, "CG_READY", True), mock.patch.object(
+            bot, "CG_SYMBOLS", {"LISTED"}
+        ):
+            dex_symbols, watch_only = bot.coincarp_dex_universe(
+                {"LISTED"}, {"LISTED", "WATCH"}, []
+            )
+
+        self.assertIn("WATCH", dex_symbols)
+        self.assertEqual(watch_only, ["WATCH"])
+        self.assertNotIn("WATCH", {"LISTED"})
+
+    def test_unknown_or_unverified_network_cannot_be_mislabeled_as_confirmed(self):
+        with mock.patch.object(bot, "REQUIRE_CONFIRMED_NETWORK", False), \
+             mock.patch.object(bot, "UNKNOWN_CEX_WITHDRAW_FEE_USD", 1.0), \
+             mock.patch.object(bot, "BINGX_NETWORKS", {}):
+            result = bot.verify_network(
+                "bingx", {}, "UNKNOWN", "bsc", "cex2dex",
+                "0x" + "1" * 40, 1.0
+            )
+
+        self.assertIsNotNone(result)
+        self.assertFalse(result["network_confirmed"])
