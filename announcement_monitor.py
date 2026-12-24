@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from typing import Any
 import requests
+from context_agent import record_announcement
 
 OKX_URL = "https://www.okx.com/api/v5/support/announcements"
 BYBIT_URL = "https://api.bybit.com/v5/announcements/index"
@@ -69,6 +70,7 @@ def fetch_official_announcements(state: dict[str, Any], http_get=requests.get) -
                     obj = row.get("type") or {}
                     category = str(obj.get("key") or "") if isinstance(obj, dict) else ""
                 kind = classify_announcement(title, description + " " + category)
+                record_announcement(exchange, title, description + " " + category, stamp, link)
                 if not title or not kind:
                     continue
                 key = f"{exchange}:{link or title}:{stamp}"
