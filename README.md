@@ -107,3 +107,25 @@ for setup, limitations, and tests. The observer is disabled when endpoints are a
 - **CexDexSpreadScanner Telegram:** إشارات القناة تُعامل كمصدر بشري غير موثوق فقط. لا يجري تسجيل دخول userbot أو قراءة جلسات خاصة؛ يلزم Bot API مع صلاحية قانونية/إدارية للقناة أو webhook رسمي. وتُرفض إشارات Gate حتى عند إدخالها مستقبلاً.
 
 لا توجد مفاتيح Genesis أو ArbitrageScanner داخل المستودع. من دون مفاتيح API صالحة سيستمر البوت بمصادره الحالية دون توقف، ولن تظهر نتائج هذين المزودين. هذه الموصلات لا تنفذ أوامر تداول أو تحويلات.
+
+
+## BSC token-security screening (GoPlus)
+
+Inspired by the public research approach documented in [arbincept/bsc-arbitrage-scanner](https://github.com/arbincept/bsc-arbitrage-scanner) (MIT; no source code copied), this bot now performs a separate GoPlus security check for BSC contracts before confirming a BSC CEX–DEX candidate.
+
+- Requires a complete GoPlus response for honeypot, cannot-sell-all, blacklist, buy-tax and sell-tax fields; missing/partial data is treated as unknown and rejected, not as a clean token.
+- Rejects honeypot/blacklisted/cannot-sell-all tokens and tokens whose reported buy or sell tax exceeds `GOPLUS_MAX_TAX_PCT` (default 10%).
+- Applies buy tax plus transfer tax to the DEX→CEX quantity, and transfer tax plus sell tax to the CEX→DEX quote quantity.
+- Results are cached in-process for `GOPLUS_CACHE_TTL_SECONDS` (default 3600 seconds).
+- Controlled by `GOPLUS_ENABLED` (default `1`). Set to `0` only if you deliberately want to disable this additional BSC security gate. An optional GoPlus access token can be stored as the GitHub Actions secret `GOPLUS_ACCESS_TOKEN`.
+
+This is a conservative provider-based screen, not an audit or guarantee that a token is safe. Provider outages/partial responses can reduce BSC alerts because unknown contracts fail closed.
+
+## External repository review notes
+
+- `KVasquesMoviaUTN/cex-dex-arbitrage-challenge`: MIT-licensed Go design with block-triggered updates, worker-pool backpressure, decimal arithmetic, CEX order-book depth and Uniswap Quoter simulation. Useful architecture reference; not copied into this Python bot.
+- `ericeric0101/DexCex_bot`: broad discovery workflow and contract-address cross-checking are useful ideas. No repository license was found during review, and the checked-in source contains a credential-like Graph endpoint URL; do not reuse that credential or copy its source without permission. Its live mode requires exchange and wallet secrets, so this bot remains read-only.
+- `LinUxTo5re/all_in_one_code_4_all_exchanges-cex-dex`: README explicitly says the repository is no longer maintained; no license file was found. Not imported.
+- `arbincept/bsc-arbitrage-scanner`: MIT-licensed BSC/Kyber/GoPlus/DexScreener research scanner. Its published code treats missing GoPlus data as zero tax/clean and does not reject unknown liquidity; this bot deliberately uses stricter fail-closed handling instead.
+- `almienava/crypto-arbitrage-scanner`: README describes the Arbitradar hosted product, AI confidence claims and future API/webhook roadmap; no verifiable source-level feed interface was identified. Not scraped or treated as a data API.
+- `BitMorphX/crypto_arbitrage_tracker_alert`: Apache-2.0 ticker-price demo limited to top-50 assets and Binance/Coinbase/Kraken; it compares spot ticker prices without order-book VWAP, transfer status, DEX routes or full cost accounting. Its alert logic is not suitable as an arbitrage confirmation engine.
