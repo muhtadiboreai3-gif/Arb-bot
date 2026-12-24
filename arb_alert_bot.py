@@ -25,7 +25,7 @@ from tokensniffer_security import parse_tokensniffer_result
 from price_sanity import compare_reference_price
 from advanced_scanners import triangular_ticker_leads
 from alert_intelligence import format_scan_diagnostic, select_triangular_alerts
-from sqlite_ledger import record_scan, record_opportunity, poll_commands
+from sqlite_ledger import record_scan, record_opportunity, record_paper_trade, poll_commands
 try:
     import ccxt
 except ImportError:
@@ -196,6 +196,7 @@ PRICE_SANITY_MAX_DEVIATION_PCT = max(1.0, min(100.0, envf("PRICE_SANITY_MAX_DEVI
 PRICE_SANITY_MAX_CHECKS = max(1, min(500, int(envf("PRICE_SANITY_MAX_CHECKS_PER_RUN", 60))))
 STATE_FILE = Path(env("STATE_FILE", "state.json"))
 SQLITE_LEDGER_PATH = env("SQLITE_LEDGER_PATH", "arb_ledger.sqlite3")
+PAPER_TRADING_ENABLED = env("PAPER_TRADING_ENABLED", "1") == "1"
 TG_TOKEN, TG_CHAT = os.getenv("TELEGRAM_TOKEN", "").strip(), os.getenv("TELEGRAM_CHAT_ID", "").strip()
 BINGX_KEY, BINGX_SECRET = os.getenv("BINGX_API_KEY", "").strip(), os.getenv("BINGX_API_SECRET", "").strip()
 CG_KEY, KYBER_KEY = os.getenv("COINGECKO_API_KEY", "").strip(), os.getenv("KYBER_API_KEY", "").strip()
@@ -2593,8 +2594,12 @@ def main() -> None:
     try:
         for row in final:
             record_opportunity(SQLITE_LEDGER_PATH, "cex-dex", row[1], f"{row[3]}:{row[4]}", row[0], "confirmed")
+            if PAPER_TRADING_ENABLED:
+                record_paper_trade(SQLITE_LEDGER_PATH, "cex-dex", row[1], f"{row[3]}:{row[4]}", TRADE_SIZE, row[0])
         for row in cex_confirmed:
             record_opportunity(SQLITE_LEDGER_PATH, "cex-cex", "unknown", row["cool_key"], row.get("net_pct"), "confirmed")
+            if PAPER_TRADING_ENABLED and row.get("net_pct") is not None:
+                record_paper_trade(SQLITE_LEDGER_PATH, "cex-cex", "unknown", row["cool_key"], TRADE_SIZE, row["net_pct"])
         for row in triangle_alert_rows:
             record_opportunity(SQLITE_LEDGER_PATH, "triangular", "multi-asset", row["key"], None, "preliminary")
         record_scan(SQLITE_LEDGER_PATH, diag)
