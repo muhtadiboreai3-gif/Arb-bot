@@ -1047,12 +1047,17 @@ def contract_is_verified(chain: str, address: str, symbol: str) -> bool:
 
 # -------------------- Exchange market listing/delisting change monitor --------------------
 def track_cex_market_changes(state: dict, exchanges: dict) -> tuple[list[str], list[str]]:
-    """Detect spot-market additions/removals only for exchanges with a successful market load."""
+    """Detect spot additions immediately; require two consecutive missing snapshots for a delisting warning."""
     cache = state.get("cex_market_watch")
     if not isinstance(cache, dict):
         cache = {}
+    missing_cache = state.get("cex_market_missing")
+    if not isinstance(missing_cache, dict):
+        missing_cache = {}
     new_symbols: set[str] = set()
     alerts: list[str] = []
+    confirmed_removals = 0
+    pending_removals = 0
     display = {"bingx":"BingX","binance":"Binance","bybit":"Bybit","okx":"OKX",
                "kucoin":"KuCoin","lbank":"LBank",
                "kraken":"Kraken","coinbase":"Coinbase"}
@@ -1071,20 +1076,50 @@ def track_cex_market_changes(state: dict, exchanges: dict) -> tuple[list[str], l
             base = _coincarp_symbol(market.get("base"))
             if base and base not in BLOCKLIST:
                 current.add(base)
+
+        # Age previously missing symbols only after another successful, non-empty
+        # market snapshot. A temporary omission therefore cannot trigger a warning.
+        pending_raw = missing_cache.get(exchange_id)
+        pending = {
+            _coincarp_symbol(symbol): max(1, int(num(count)))
+            for symbol, count in pending_raw.items()
+            if _coincarp_symbol(symbol)
+        } if isinstance(pending_raw, dict) else {}
+        name = display.get(exchange_id, exchange_id)
+        for symbol in list(pending):
+            if symbol in current:
+                pending.pop(symbol, None)
+                continue
+            pending[symbol] += 1
+            if pending[symbol] >= 2:
+                alerts.append(
+                    f"⚠️ اختفاء سوق فوري في فحصين متتاليين: {symbol} من {name}. "
+                    "احتمال شطب أو إيقاف مؤقت؛ تحقق من إعلان المنصة قبل أي قرار."
+                )
+                pending.pop(symbol, None)
+                confirmed_removals += 1
+
         previous_raw = cache.get(exchange_id)
         if isinstance(previous_raw, list):
             previous = {_coincarp_symbol(value) for value in previous_raw if _coincarp_symbol(value)}
             added, removed = current - previous, previous - current
-            name = display.get(exchange_id, exchange_id)
             for symbol in sorted(added)[:30]:
                 new_symbols.add(symbol)
                 alerts.append(f"🆕 إدراج سوق فوري جديد: {symbol} على {name}. تمت إضافته للمراقبة.")
             for symbol in sorted(removed)[:30]:
-                alerts.append(f"⚠️ اختفاء سوق فوري/احتمال شطب: {symbol} من {name}. تحقق من إعلان المنصة؛ لا نفترض أنه شطب نهائي.")
+                pending.setdefault(symbol, 1)
+        pending_removals += len(pending)
+        if pending:
+            missing_cache[exchange_id] = pending
+        else:
+            missing_cache.pop(exchange_id, None)
         cache[exchange_id] = sorted(current)
+
     state["cex_market_watch"] = cache
+    state["cex_market_missing"] = missing_cache
     print("CEX market changes:", json.dumps({
         "new_symbols":len(new_symbols),"alerts":len(alerts),
+        "confirmed_removals":confirmed_removals,"pending_removals":pending_removals,
         "exchanges_checked":len(exchanges),
     }, sort_keys=True), flush=True)
     return sorted(new_symbols), alerts

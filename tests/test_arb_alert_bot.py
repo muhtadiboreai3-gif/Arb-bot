@@ -31,7 +31,7 @@ class CexMarketChangeTests(unittest.TestCase):
         self.assertEqual(alerts, [])
         self.assertEqual(state["cex_market_watch"]["alpha"], ["AAA"])
 
-    def test_new_and_removed_spot_markets_are_reported(self):
+    def test_new_market_is_reported_immediately_but_removal_needs_two_missing_snapshots(self):
         client = mock.Mock()
         client.markets = {
             "AAA/USDT":{"base":"AAA","quote":"USDT","spot":True,"active":True},
@@ -41,14 +41,41 @@ class CexMarketChangeTests(unittest.TestCase):
         new_symbols, alerts = bot.track_cex_market_changes(state, {"alpha":client})
         self.assertEqual(new_symbols, ["CCC"])
         self.assertTrue(any("CCC" in alert and "إدراج" in alert for alert in alerts))
-        self.assertTrue(any("BBB" in alert and "احتمال شطب" in alert for alert in alerts))
+        self.assertFalse(any("BBB" in alert for alert in alerts))
+        self.assertEqual(state["cex_market_missing"]["alpha"], {"BBB":1})
 
-    def test_failed_exchange_is_not_mistaken_for_delisting(self):
-        state = {"cex_market_watch":{"alpha":["AAA"]}}
+        new_symbols_again, alerts_again = bot.track_cex_market_changes(state, {"alpha":client})
+        self.assertEqual(new_symbols_again, [])
+        self.assertTrue(any("BBB" in alert and "فحصين متتاليين" in alert for alert in alerts_again))
+        self.assertNotIn("alpha", state["cex_market_missing"])
+
+        _, alerts_third = bot.track_cex_market_changes(state, {"alpha":client})
+        self.assertFalse(any("BBB" in alert for alert in alerts_third))
+
+    def test_market_reappearing_cancels_pending_removal(self):
+        client = mock.Mock()
+        client.markets = {
+            "AAA/USDT":{"base":"AAA","quote":"USDT","spot":True,"active":True},
+            "BBB/USDT":{"base":"BBB","quote":"USDT","spot":True,"active":True},
+        }
+        state = {
+            "cex_market_watch":{"alpha":["AAA"]},
+            "cex_market_missing":{"alpha":{"BBB":1}},
+        }
+        _, alerts = bot.track_cex_market_changes(state, {"alpha":client})
+        self.assertFalse(any("احتمال شطب" in alert or "فحصين متتاليين" in alert for alert in alerts))
+        self.assertNotIn("alpha", state["cex_market_missing"])
+
+    def test_failed_exchange_does_not_age_pending_removal(self):
+        state = {
+            "cex_market_watch":{"alpha":["AAA"]},
+            "cex_market_missing":{"alpha":{"BBB":1}},
+        }
         new_symbols, alerts = bot.track_cex_market_changes(state, {})
         self.assertEqual(new_symbols, [])
         self.assertEqual(alerts, [])
         self.assertEqual(state["cex_market_watch"]["alpha"], ["AAA"])
+        self.assertEqual(state["cex_market_missing"]["alpha"], {"BBB":1})
 
 
 class BingXAnnouncementTests(unittest.TestCase):
