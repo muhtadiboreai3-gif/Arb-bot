@@ -29,6 +29,7 @@ from sqlite_ledger import record_scan, record_opportunity, record_paper_trade, p
 from paper_observer import observe_scan
 from announcement_monitor import fetch_official_announcements
 from openocean_quotes import parse_openocean_quote, supported_openocean_chain
+import market_ws
 try:
     import ccxt
 except ImportError:
@@ -573,8 +574,16 @@ def exchange_orderbook_limit(exchange: Any, requested: int) -> int:
 
 
 def orderbook_prices(exchange: Any, pair: str) -> tuple[float,float] | None:
-    """Return fillable quote-size VWAP per side; an unavailable side is zero."""
-    if not cap(exchange, "fetchOrderBook") or TRADE_SIZE <= 0: return None
+    """Return full-size VWAP; prefer fresh WS depth and fall back to REST depth."""
+    if TRADE_SIZE <= 0: return None
+    exchange_name = str(getattr(exchange, "id", "")).lower()
+    cached = market_ws.get_cached_depth(exchange_name, pair)
+    if cached:
+        bid = market_ws.vwap_quote(cached.get("bids", []), TRADE_SIZE)
+        ask = market_ws.vwap_quote(cached.get("asks", []), TRADE_SIZE)
+        if bid and ask and ask >= bid:
+            return bid, ask
+    if not cap(exchange, "fetchOrderBook"): return None
     try:
         book = retry_exchange_call(
             lambda: exchange.fetch_order_book(pair, limit=exchange_orderbook_limit(exchange, ORDERBOOK_DEPTH)),
@@ -609,8 +618,15 @@ def orderbook_prices(exchange: Any, pair: str) -> tuple[float,float] | None:
 
 
 def orderbook_sell_vwap(exchange: Any, pair: str, base_amount: float) -> float | None:
-    """Executable bid VWAP for the entire base quantity obtained from Kyber."""
-    if not cap(exchange, "fetchOrderBook") or base_amount <= 0: return None
+    """Executable bid VWAP; prefer fresh WebSocket depth, otherwise REST."""
+    if base_amount <= 0: return None
+    exchange_name = str(getattr(exchange, "id", "")).lower()
+    cached = market_ws.get_cached_depth(exchange_name, pair)
+    if cached:
+        value = market_ws.vwap_base(cached.get("bids", []), base_amount)
+        if value is not None:
+            return value
+    if not cap(exchange, "fetchOrderBook"): return None
     try:
         book = retry_exchange_call(
             lambda: exchange.fetch_order_book(pair, limit=exchange_orderbook_limit(exchange, ORDERBOOK_DEPTH)),
