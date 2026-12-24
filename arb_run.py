@@ -166,5 +166,16 @@ def dex_pools(symbol: str) -> dict[str, dict]:
 
 m.dex_pools = dex_pools
 
+# Optional AI advisory layer. It runs only after deterministic checks have selected
+# alerts, and it cannot change candidate eligibility, prices, profit, or execution.
+from ai_review import review_alerts as _review_alerts
+
+_original_send_alerts = m.send_alerts
+
+def _send_alerts_with_ai(alerts: list[str]) -> bool:
+    return _original_send_alerts(_review_alerts(alerts))
+
+m.send_alerts = _send_alerts_with_ai
+
 if __name__ == "__main__":
     m.main()
