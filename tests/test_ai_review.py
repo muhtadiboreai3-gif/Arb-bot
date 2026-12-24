@@ -65,7 +65,7 @@ class AIReviewTests(unittest.TestCase):
             "AI_MULTI_AGENT_ENABLED": "1",
         }):
             result = ai_review.review_alerts(["تنبيه اختبار"])
-        self.assertEqual(post.call_count, 3)
+        self.assertEqual(post.call_count, len(ai_review.AGENT_ROLES))
         self.assertIn("تنبيه اختبار", result[0])
         self.assertIn("وكيل المخاطر والأمان", result[0])
         self.assertIn("وكيل الشبكة والمسار", result[0])
