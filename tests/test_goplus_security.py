@@ -25,6 +25,13 @@ class GoPlusSecurityTests(unittest.TestCase):
         }}}
         self.assertTrue(parse_goplus_security(payload, ADDRESS)["blocked"])
 
+    def test_cannot_buy_blocks_token(self):
+        payload = {"result": {ADDRESS.lower(): {
+            "is_in_dex": "1", "is_honeypot": "0", "cannot_buy": "1", "cannot_sell_all": "0", "is_blacklisted": "0",
+            "buy_tax": "0", "sell_tax": "0", "transfer_tax": "0",
+        }}}
+        self.assertTrue(parse_goplus_security(payload, ADDRESS)["blocked"])
+
     def test_missing_data_fails_closed(self):
         self.assertFalse(parse_goplus_security({}, ADDRESS)["known"])
         self.assertTrue(parse_goplus_security({}, ADDRESS)["blocked"])
