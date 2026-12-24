@@ -22,6 +22,7 @@ from external_source_utils import parse_genesis_rows
 from goplus_security import apply_token_tax, parse_goplus_security
 from honeypot_is import parse_honeypot_result
 from tokensniffer_security import parse_tokensniffer_result
+from price_sanity import compare_reference_price
 from advanced_scanners import triangular_ticker_leads
 from alert_intelligence import format_scan_diagnostic, select_triangular_alerts
 from sqlite_ledger import record_scan, record_opportunity, poll_commands
@@ -182,6 +183,9 @@ HONEYPOT_CACHE_TTL = max(60, envf("HONEYPOT_CACHE_TTL_SECONDS", 1800))
 TOKEN_SNIFFER_API_KEY = env("TOKEN_SNIFFER_API_KEY", "").strip()
 TOKEN_SNIFFER_MIN_SCORE = max(0, min(100, int(envf("TOKEN_SNIFFER_MIN_SCORE", 60))))
 TOKEN_SNIFFER_CACHE_TTL = max(300, envf("TOKEN_SNIFFER_CACHE_TTL_SECONDS", 3600))
+PRICE_SANITY_ENABLED = env("PRICE_SANITY_ENABLED", "1") == "1"
+PRICE_SANITY_MAX_DEVIATION_PCT = max(1.0, min(100.0, envf("PRICE_SANITY_MAX_DEVIATION_PCT", 20.0)))
+PRICE_SANITY_MAX_CHECKS = max(1, min(500, int(envf("PRICE_SANITY_MAX_CHECKS_PER_RUN", 60))))
 STATE_FILE = Path(env("STATE_FILE", "state.json"))
 SQLITE_LEDGER_PATH = env("SQLITE_LEDGER_PATH", "arb_ledger.sqlite3")
 TG_TOKEN, TG_CHAT = os.getenv("TELEGRAM_TOKEN", "").strip(), os.getenv("TELEGRAM_CHAT_ID", "").strip()
@@ -2414,6 +2418,15 @@ def main() -> None:
             if pool.get("ambiguous") and SKIP_AMBIGUOUS:
                 diag["ambiguous_rejected"]+=1;continue
             if not contract_is_verified(chain,pool["addr"],dex_symbol):diag["identity_rejected"]+=1;continue
+            if PRICE_SANITY_ENABLED:
+                sanity = compare_reference_price(
+                    chain, pool["addr"], pool["price"], PRICE_SANITY_MAX_DEVIATION_PCT,
+                    max_checks=PRICE_SANITY_MAX_CHECKS,
+                )
+                if sanity.get("known") and sanity.get("blocked"):
+                    diag["price_sanity_rejected"] = diag.get("price_sanity_rejected", 0) + 1
+                    continue
+                pool["price_sanity"] = sanity
             pool["risky"]=kind=="risky"; price=pool["price"]*mult; threshold=profit_threshold(pool["risky"])
             for ex,market_data in books.items():
                 quote=market_data.get(symbol)
