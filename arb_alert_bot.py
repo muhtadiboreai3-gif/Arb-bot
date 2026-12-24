@@ -810,7 +810,7 @@ def format_cex_cex_alert(candidate: dict, net_pct: float) -> str:
 
 
 def cex_fee_pct(exchange: str) -> float:
-    return FEES.get(exchange, DEFAULT_CEX_FEE))
+    return FEES.get(exchange, DEFAULT_CEX_FEE)
 
 
 # BingX's signed capital configuration returns explicit deposit/withdraw flags and contract addresses.
