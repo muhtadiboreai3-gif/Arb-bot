@@ -1116,6 +1116,20 @@ class ZRunnerMergeTests(unittest.TestCase):
         self.assertIn("عمر ≥72 ساعة", text)
         self.assertNotIn("يدعم السحب", text)
 
+    def test_pancakeswap_alert_includes_manual_bitget_wallet_link_only(self):
+        address = "0x" + "a" * 40
+        row = (
+            6.5, "CAKE", "bingx", "bsc", "dex2cex", 1.01, 1.02, True, 0.99,
+            {"liq": 100000, "vol": 50000, "age_h": 72, "addr": address,
+             "dex": "pancakeswap-v3", "url": "https://dexscreener.com/bsc/pair"},
+            False, {"network_confirmed": False},
+        )
+        alert = self.runner.format_alert(row)
+        self.assertIn("مصدر بيانات المجمع: PancakeSwap", alert)
+        self.assertIn("bkcode.vip", alert)
+        self.assertIn("للمراجعة اليدوية فقط", alert)
+        self.assertNotIn("sendTransaction", alert)
+
     def test_address_fallback_replaces_unverified_symbol_lookalike(self):
         correct = "0x" + "a" * 40
         lookalike = "0x" + "b" * 40
