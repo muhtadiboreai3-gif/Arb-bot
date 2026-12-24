@@ -2237,7 +2237,7 @@ def send_alerts(alerts: list[str]) -> bool:
             print(f"Telegram send failed ({type(exc).__name__}; message {index + 1}/{len(messages)})",file=sys.stderr); return False
         if index + 1 < len(messages):
             time.sleep(1)
-    print(f"Telegram accepted {len(alerts)} verified route alert(s) across {len(messages)} message(s)")
+    print(f"Telegram accepted {len(alerts)} notification item(s) across {len(messages)} message(s)")
     return True
 
 
@@ -2668,7 +2668,8 @@ def main() -> None:
     diagnostic_message = format_scan_diagnostic(diag, CEX_DIAGNOSTICS) if diagnostic_due else ""
     diag["triangular_alerts_selected"] = len(triangle_alert_rows)
     diag["telegram_diagnostic_due"] = bool(diagnostic_due)
-    sent=0; alert_started=time.monotonic()
+    sent=0; triangles_sent=0; diagnostic_sent=0; telegram_items_sent=0
+    alert_started=time.monotonic()
     if final or cex_confirmed or bingx_announcement_alerts or cex_market_change_alerts or triangle_alert_rows or diagnostic_message:
         alerts=(
             bingx_announcement_alerts + cex_market_change_alerts
@@ -2682,7 +2683,10 @@ def main() -> None:
             for row in cex_confirmed:state["cool"][row["cool_key"]]=now
             for row in triangle_alert_rows:triangle_cool[row["key"]]=now
             if diagnostic_message:state["telegram_diagnostic_at"]=now
-            sent=len(alerts)
+            sent=len(final)+len(cex_confirmed)+len(bingx_announcement_alerts)+len(cex_market_change_alerts)
+            triangles_sent=len(triangle_alert_rows)
+            diagnostic_sent=int(bool(diagnostic_message))
+            telegram_items_sent=len(alerts)
     else:print("no new BingX listing/delisting notices or verified high-net opportunities")
     stage_timings["alert_delivery_seconds"]=round(time.monotonic()-alert_started,3)
     # Persist scan outcomes and candidate history independently from transient runner logs.
@@ -2712,7 +2716,11 @@ def main() -> None:
     diag["bingx_announcement_alerts"]=len(bingx_announcement_alerts)
     diag["bingx_listing_priority_symbols"]=len(bingx_listing_symbols)
     diag["low_liquidity_pools_seen"]=sum(1 for rows in found.values() for pool in rows.values() if num(pool.get("liq"))<10000)
-    diag["alerts_selected"]=len(final)+len(cex_confirmed)+len(bingx_announcement_alerts)+len(cex_market_change_alerts); diag["alerts_sent"]=sent
+    diag["alerts_selected"]=len(final)+len(cex_confirmed)+len(bingx_announcement_alerts)+len(cex_market_change_alerts)
+    diag["alerts_sent"]=sent
+    diag["triangular_alerts_sent"]=triangles_sent
+    diag["diagnostic_messages_sent"]=diagnostic_sent
+    diag["telegram_items_sent"]=telegram_items_sent
     state["cool"]={k:v for k,v in state["cool"].items() if now-num(v)<86400}
     state["triangle_cool"]={k:v for k,v in state.get("triangle_cool",{}).items() if now-num(v)<86400}
     state["nodex"]={k:v for k,v in state["nodex"].items() if now-num(v)<NEG_CACHE_H*3600}
