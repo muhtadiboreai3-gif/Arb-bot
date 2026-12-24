@@ -49,7 +49,7 @@ def format_alert(row: tuple) -> str:
         contract=str(pool.get("addr") or ""),
         deposit_open=deposit_open,
         withdrawal_open=withdrawal_open,
-    ).split("\\n")
+    ).split("\n")
     lines.extend([
         f"{cex} (متوسط تعبئة لحجم الصفقة): bid {bid:.8g} / ask {ask:.8g}",
         f"سعر DEX الأولي {price:.8g} | السيولة ${m.num(pool.get('liq')):,.0f} | حجم 24س ${m.num(pool.get('vol')):,.0f} | عمر المجمع {m.num(pool.get('age_h')):.0f} ساعة",
