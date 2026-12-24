@@ -20,6 +20,7 @@ from requests.adapters import HTTPAdapter
 from lbank_v3 import LBankV3
 from external_source_utils import parse_genesis_rows
 from goplus_security import apply_token_tax, parse_goplus_security
+from advanced_scanners import triangular_ticker_leads
 try:
     import ccxt
 except ImportError:
@@ -2219,6 +2220,14 @@ def main() -> None:
     bingx_announcement_alerts, bingx_listing_symbols = fetch_bingx_announcements(state)
     cex_started=time.monotonic()
     books,exchanges,currencies=fetch_exchange_batch(EXCHANGES)
+    triangle_leads = triangular_ticker_leads(
+        books, QUOTES, FEES, TRIANGULAR_MIN_NET_PCT, TRIANGULAR_MAX_LEADS
+    ) if TRIANGULAR_ENABLED else []
+    print("triangular_ticker_discovery:", json.dumps({
+        "enabled": TRIANGULAR_ENABLED, "leads": len(triangle_leads),
+        "minimum_ticker_net_pct": TRIANGULAR_MIN_NET_PCT,
+        "classification": "ticker_lead_unconfirmed",
+    }, sort_keys=True), flush=True)
     cex_market_listing_symbols, cex_market_change_alerts = track_cex_market_changes(state, exchanges)
     bingx_listing_symbols = sorted(set(bingx_listing_symbols) | set(cex_market_listing_symbols))
     cex_elapsed=time.monotonic()-cex_started
