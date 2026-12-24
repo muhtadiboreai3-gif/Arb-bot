@@ -115,7 +115,7 @@ Inspired by the public research approach documented in [arbincept/bsc-arbitrage-
 
 - Requires a complete GoPlus response for honeypot, cannot-sell-all, blacklist, buy-tax and sell-tax fields; missing/partial data is treated as unknown and rejected, not as a clean token.
 - Rejects honeypot/blacklisted/cannot-sell-all tokens and tokens whose reported buy or sell tax exceeds `GOPLUS_MAX_TAX_PCT` (default 10%).
-- Applies reported buy tax to received DEX token quantity and sell tax to token quantity passed into the DEX sell quote.
+- Applies buy tax plus transfer tax to the DEX→CEX quantity, and transfer tax plus sell tax to the CEX→DEX quote quantity.
 - Results are cached in-process for `GOPLUS_CACHE_TTL_SECONDS` (default 3600 seconds).
 - Controlled by `GOPLUS_ENABLED` (default `1`). Set to `0` only if you deliberately want to disable this additional BSC security gate.
 
