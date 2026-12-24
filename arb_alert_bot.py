@@ -1839,7 +1839,7 @@ def get_goplus_security(chain: str, address: str) -> dict:
             f"https://api.gopluslabs.io/api/v1/token_security/56",
             params={"contract_addresses": normalized},
             headers={**{"Accept": "application/json", "User-Agent": "arb-alert/5.0"},
-                     **({"Authorization": f"Bearer {GOPLUS_ACCESS_TOKEN}"} if GOPLUS_ACCESS_TOKEN else {})},
+                     **({"Authorization": GOPLUS_ACCESS_TOKEN} if GOPLUS_ACCESS_TOKEN else {})},
             timeout=8,
         )
         response.raise_for_status()
