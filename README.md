@@ -194,3 +194,11 @@ The specialist review is integrated into the Telegram alert formatter in `arb_ru
 - It calls only `/quote`; it never requests `/swap` or transaction calldata. No signing, approval, transaction or transfer capability is added.
 - Disabled by default in GitHub Actions (`OPENOCEAN_ENABLED=0`) until the operator deliberately enables it after checking API availability and rate limits. Jupiter remains the Solana quote provider.
 - OpenOcean quote API reference: https://docs.openocean.finance/docs/overview/fetching-quote
+
+
+## PancakeSwap discovery and Bitget Wallet handoff (read-only)
+
+- PancakeSwap pools returned by the existing DexScreener index are identified by their DEX ID and labeled separately in Telegram/dashboard alerts. This is indexed discovery, not a claim of exhaustive PancakeSwap pool coverage or a separate first-party PancakeSwap API integration.
+- For matching PancakeSwap pools on BNB Chain and Ethereum, alerts/dashboard expose a Bitget Wallet HTTPS deeplink that opens the corresponding PancakeSwap token pair in the wallet's DApp browser and requests the relevant network.
+- The link is for manual review only. The scanner does not connect to a wallet account, request a signature, create swap calldata, approve tokens, or submit transactions. The operator must independently verify token, chain, price impact, fees, liquidity and route in the wallet before taking any action.
+- No Bitget Wallet private key, seed phrase, API key or wallet address is required or stored.
