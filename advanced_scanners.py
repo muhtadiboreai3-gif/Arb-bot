@@ -73,10 +73,10 @@ def triangular_ticker_leads(
                     # Start with one unit of quote currency.
                     amount_a = (1.0 / leg1[1]) * (1.0 - fee)
                     if leg2_direct:
-                        amount_b = amount_a * leg2_direct[0] * (1.0 - fee)
+                        amount_b = (amount_a / leg2_direct[1]) * (1.0 - fee)
                         leg2_pair = leg2_direct[2]
                     else:
-                        amount_b = (amount_a / leg2_inverse[1]) * (1.0 - fee)
+                        amount_b = amount_a * leg2_inverse[0] * (1.0 - fee)
                         leg2_pair = leg2_inverse[2]
                     if leg3_direct:
                         final_quote = amount_b * leg3_direct[0] * (1.0 - fee)
