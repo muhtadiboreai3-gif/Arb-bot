@@ -14,7 +14,6 @@ concurrency:
 
 jobs:
   observe:
-    if: ${{ secrets.MEV_WSS_URLS_JSON != '' && secrets.MEV_RPC_URLS_JSON != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 4
     steps:
@@ -28,7 +27,7 @@ jobs:
       - name: Run read-only MEV observer
         env:
           MEV_ENABLED: "1"
-          MEV_MONITOR_SECONDS: "190"
+          MEV_MONITOR_SECONDS: "180"
           MEV_WSS_URLS_JSON: ${{ secrets.MEV_WSS_URLS_JSON }}
           MEV_RPC_URLS_JSON: ${{ secrets.MEV_RPC_URLS_JSON }}
           MEV_ROUTER_ADDRESSES_JSON: ${{ secrets.MEV_ROUTER_ADDRESSES_JSON }}
