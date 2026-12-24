@@ -27,8 +27,15 @@ _DISK_MTIME = 0.0
 
 def _symbols() -> list[str]:
     raw = os.getenv("WS_SYMBOLS", "BTC/USDT,ETH/USDT,BNB/USDT")
+    symbols_file = os.getenv("ARB_WS_SYMBOLS_FILE", "state/ws_symbols.txt")
+    try:
+        file_values = Path(symbols_file).read_text(encoding="utf-8").splitlines()
+        if file_values:
+            raw = ",".join(file_values)
+    except OSError:
+        pass
     values = []
-    for item in raw.split(","):
+    for item in raw.replace("\\n", ",").split(","):
         symbol = item.strip().upper().replace("-", "/").replace("_", "/")
         if "/" in symbol and symbol not in values:
             values.append(symbol)
