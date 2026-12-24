@@ -967,6 +967,19 @@ class TelegramTests(unittest.TestCase):
         ), mock.patch.object(bot.requests, "post", return_value=response):
             self.assertFalse(bot.send_alerts(["ABC | شراء من: BingX | بيع إلى: KyberSwap (BSC)"]))
 
+    def test_send_log_does_not_mislabel_diagnostic_as_verified_route_alert(self):
+        response = mock.Mock(ok=True, status_code=200)
+        response.json.return_value = {"ok": True}
+        with mock.patch.object(bot, "TG_TOKEN", "test-token"), mock.patch.object(
+            bot, "TG_CHAT", "test-chat"
+        ), mock.patch.object(bot.requests, "post", return_value=response), mock.patch(
+            "builtins.print"
+        ) as output:
+            self.assertTrue(bot.send_alerts(["تقرير حالة الفحص"]))
+        logged = " ".join(str(call.args[0]) for call in output.call_args_list)
+        self.assertIn("notification item(s)", logged)
+        self.assertNotIn("verified route alert", logged)
+
 
 class ZRunnerMergeTests(unittest.TestCase):
     @classmethod
