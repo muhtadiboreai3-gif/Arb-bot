@@ -21,7 +21,36 @@ class ExchangeConfigurationTests(unittest.TestCase):
         self.assertNotIn("gateio", bot.EXCHANGES)
 
 
+class CoinCarpPaginationTests(unittest.TestCase):
+    def test_page_batch_advances_without_exceeding_limit(self):
+        pages, next_cursor = bot.coincarp_page_batch(17, 1, 5)
+        self.assertEqual(pages, [1, 2, 3, 4, 5])
+        self.assertEqual(next_cursor, 6)
+
+    def test_page_batch_wraps_and_resumes_circularly(self):
+        pages, next_cursor = bot.coincarp_page_batch(7, 6, 3)
+        self.assertEqual(pages, [6, 7, 1])
+        self.assertEqual(next_cursor, 2)
+
+    def test_page_batch_caps_to_total_page_count(self):
+        pages, next_cursor = bot.coincarp_page_batch(2, 1, 50)
+        self.assertEqual(pages, [1, 2])
+        self.assertEqual(next_cursor, 1)
+
+
 class CexMarketChangeTests(unittest.TestCase):
+    def test_market_change_watch_ignores_derivatives_and_unknown_market_types(self):
+        client = mock.Mock()
+        client.markets = {
+            "AAA/USDT": {"symbol":"AAA/USDT","base":"AAA","quote":"USDT","spot":True,"type":"spot","active":True},
+            "PERP/USDT:USDT": {"symbol":"PERP/USDT:USDT","base":"PERP","quote":"USDT","spot":True,"type":"swap","active":True},
+            "UNKNOWN/USDT": {"symbol":"UNKNOWN/USDT","base":"UNKNOWN","quote":"USDT","active":True},
+        }
+        state = {}
+        _, alerts = bot.track_cex_market_changes(state, {"alpha":client})
+        self.assertEqual(state["cex_market_watch"]["alpha"], ["AAA"])
+        self.assertFalse(any("PERP" in alert or "UNKNOWN" in alert for alert in alerts))
+
     def test_first_successful_market_snapshot_sets_baseline_without_alert_spam(self):
         client = mock.Mock()
         client.markets = {"AAA/USDT":{"base":"AAA","quote":"USDT","spot":True,"active":True}}
@@ -514,6 +543,39 @@ class NetworkSafetyTests(unittest.TestCase):
             "testcex", currency_data, "ABC", "bsc", "cex2dex", self.expected, 2.0
         )
         self.assertIsNone(result)
+
+    def test_solana_deposit_and_withdraw_are_confirmed_only_with_matching_mint_and_open_flag(self):
+        mint = "So11111111111111111111111111111111111111112"
+        currency_data = {
+            "ABC": {"networks": [{
+                "network": "SOL",
+                "contractAddress": mint,
+                "withdrawEnable": True,
+                "depositEnable": False,
+                "withdrawFee": "0.01",
+                "feeCurrency": "ABC",
+            }]}
+        }
+        with mock.patch.object(bot, "REQUIRE_CONFIRMED_NETWORK", True):
+            withdrawal = bot.verify_network(
+                "testcex", currency_data, "ABC", "solana", "cex2dex", mint, 2.0
+            )
+            deposit = bot.verify_network(
+                "testcex", currency_data, "ABC", "solana", "dex2cex", mint, 2.0
+            )
+        self.assertTrue(withdrawal["network_confirmed"])
+        self.assertAlmostEqual(withdrawal["fee_usd"], 0.02)
+        self.assertIsNone(deposit)
+
+    def test_solana_network_with_unknown_flags_is_not_confirmed(self):
+        mint = "So11111111111111111111111111111111111111112"
+        currency_data = {"ABC": {"networks": [{
+            "network": "Solana", "contractAddress": mint,
+        }]}}
+        with mock.patch.object(bot, "REQUIRE_CONFIRMED_NETWORK", True):
+            self.assertIsNone(bot.verify_network(
+                "testcex", currency_data, "ABC", "solana", "cex2dex", mint, 2.0
+            ))
 
     def test_coin_gecko_contract_identity_remains_required(self):
         with mock.patch.object(bot, "CG_READY", True), mock.patch.object(

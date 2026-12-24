@@ -178,6 +178,7 @@ COINCARP_LIST_PAGES = (
 COINCARP_CACHE_TTL = max(300, envf("COINCARP_CACHE_TTL_SECONDS", 900))
 COINCARP_DETAIL_TTL = max(3600, envf("COINCARP_DETAIL_TTL_SECONDS", 86400))
 COINCARP_MAX_DETAIL_FETCHES = max(1, min(500, int(envf("COINCARP_MAX_DETAIL_FETCHES_PER_RUN", 90))))
+COINCARP_MAX_LIST_PAGES = max(1, min(50, int(envf("COINCARP_MAX_LIST_PAGES_PER_RUN", 20))))
 CG_BASE = env("COINGECKO_API_BASE", "https://api.coingecko.com/api/v3").rstrip("/")
 KYBER_BASE = env("KYBER_API_BASE", "https://aggregator-api.kyberswap.com").rstrip("/")
 JUPITER_BASE = env("JUPITER_API_BASE", "https://api.jup.ag/swap/v2").rstrip("/")
@@ -330,7 +331,7 @@ NETWORKS = {
  "arbitrum": {"arbitrum","arbitrum one","arbitrum-one","arb"},
  "optimism": {"optimism","optimism mainnet","op","op mainnet"},
  "avalanche": {"avalanche","avalanche c-chain","avax c-chain","avaxc","avax"},
- "base": {"base","base mainnet"}, "linea": {"linea","linea mainnet"},
+ "base": {"base","base mainnet"}, "linea": {"linea","linea mainnet"}, "solana": {"solana","sol","spl","solana network"},
 }
 
 def net_to_chain(value: Any) -> str | None:
@@ -823,7 +824,8 @@ def cex_cex_transfer_route(candidate: dict, currencies: dict, base_amount: float
         for sell in sell_rows:
             if sell.get("chain") != buy.get("chain") or sell.get("dep") is not True:
                 continue
-            if not sell.get("contract") or contract(sell.get("contract")) != contract(buy.get("contract")):
+            chain = str(buy.get("chain") or "")
+            if not sell.get("contract") or token_address(chain, sell.get("contract")) != token_address(chain, buy.get("contract")):
                 continue
             minimum_withdraw = num(buy.get("min_withdraw"))
             minimum_deposit = num(sell.get("min_deposit"))
@@ -845,7 +847,7 @@ def cex_cex_transfer_route(candidate: dict, currencies: dict, base_amount: float
                 continue
             options.append({"chain":buy.get("chain"),"withdraw_fee":fee,"fee_asset":fee_asset,
                             "fee_usd":fee_usd,"min_withdraw":minimum_withdraw,
-                            "min_deposit":minimum_deposit,"contract":contract(buy.get("contract"))})
+                            "min_deposit":minimum_deposit,"contract":token_address(str(buy.get("chain") or ""), buy.get("contract"))})
     return min(options, key=lambda row: row["fee_usd"]) if options else None
 
 
@@ -939,6 +941,27 @@ def find_contract(payload: Any, depth: int = 0) -> str:
     return ""
 
 
+def find_network_token_address(payload: Any, chain: str, depth: int = 0) -> str:
+    """Extract and normalize a token contract/mint for the specified chain."""
+    if depth > 4:
+        return ""
+    if isinstance(payload, dict):
+        for key in ("contractAddress", "contract_address", "tokenAddress", "token_address", "contract", "address"):
+            value = token_address(chain, payload.get(key))
+            if value:
+                return value
+        for key in ("info", "networkList", "networks", "network", "chain"):
+            value = find_network_token_address(payload.get(key), chain, depth + 1)
+            if value:
+                return value
+    elif isinstance(payload, list):
+        for item in payload:
+            value = find_network_token_address(item, chain, depth + 1)
+            if value:
+                return value
+    return ""
+
+
 def cex_network_records(currency: dict, symbol: str) -> list[dict]:
     raw = currency.get("networks")
     info = currency.get("info")
@@ -953,7 +976,7 @@ def cex_network_records(currency: dict, symbol: str) -> list[dict]:
         wd = flag(row.get("withdraw", row.get("withdrawEnable", row.get("canDraw"))))
         fee = num(row.get("fee", row.get("withdrawFee", row.get("withdrawFeeRate", 0))))
         fee_asset = str(row.get("feeAssetCode") or row.get("feeCode") or row.get("feeCurrency") or symbol).upper()
-        out.append({"chain":chain,"dep":dep,"wd":wd,"contract":find_contract(row),"fee":fee,"fee_asset":fee_asset,
+        out.append({"chain":chain,"dep":dep,"wd":wd,"contract":find_network_token_address(row, chain) or find_contract(row),"fee":fee,"fee_asset":fee_asset,
                     "min_deposit":num(row.get("minDeposit",row.get("depositMin"))),
                     "min_withdraw":num(row.get("withdrawMin",row.get("minLimit"))),"fee_known":any(name in row for name in ("fee","withdrawFee","withdrawFeeRate"))})
     return out
@@ -962,47 +985,64 @@ def cex_network_records(currency: dict, symbol: str) -> list[dict]:
 def verify_network(exchange_id: str, currencies: dict, symbol: str, chain: str, direction: str,
                    dex_address: str, ask: float) -> dict | None:
     base_symbol, _ = split_multiplier(symbol)
-    if CHAIN_CONFIG.get(chain, {}).get("solana"):
-        if REQUIRE_CONFIRMED_NETWORK: return None
-        fee_usd = UNKNOWN_CEX_WITHDRAW_FEE_USD if direction == "cex2dex" else 0.0
-        return {"fee_usd":fee_usd,"match":False,"network_confirmed":False}
-    expected_contract = contract(dex_address)
-    if not expected_contract: return None
+    expected_contract = token_address(chain, dex_address)
+    if not expected_contract:
+        return None
     if exchange_id == "bingx":
         records = [BINGX_NETWORKS.get(symbol, {}).get(chain) or BINGX_NETWORKS.get(base_symbol, {}).get(chain)]
     else:
-        currency = next((val for key,val in currencies.items() if str(key).upper() in {symbol.upper(),base_symbol.upper()}), None)
+        currency = next((val for key, val in currencies.items()
+                         if str(key).upper() in {symbol.upper(), base_symbol.upper()}), None)
         records = cex_network_records(currency, base_symbol) if isinstance(currency, dict) else []
-        records = [r for r in records if r["chain"] == chain]
+        records = [row for row in records if row["chain"] == chain]
+
+    matching = [
+        row for row in records
+        if row and token_address(chain, row.get("contract")) == expected_contract
+    ]
+    known_contracts = [
+        token_address(chain, row.get("contract"))
+        for row in records if row and token_address(chain, row.get("contract"))
+    ]
     if not REQUIRE_CONFIRMED_NETWORK:
-        # CoinGecko contract identity is checked upstream; ignore CEX deposit/withdraw flags,
-        # but reject any known contradictory CEX contract and preserve available fee data.
-        matching = [r for r in records if r and contract(r.get("contract")) == expected_contract]
-        known_contracts = [contract(r.get("contract")) for r in records if r and contract(r.get("contract"))]
-        if known_contracts and expected_contract not in known_contracts: return None
+        # Contract identity can be cross-checked without claiming that the exchange
+        # currently enables deposits or withdrawals for the selected network.
+        if known_contracts and expected_contract not in known_contracts:
+            return None
         row = matching[0] if matching else None
         fee_usd = UNKNOWN_CEX_WITHDRAW_FEE_USD if direction == "cex2dex" else 0.0
         if row and direction == "cex2dex":
-            fee = num(row.get("fee")); asset = str(row.get("fee_asset") or base_symbol).upper()
+            fee = num(row.get("fee"))
+            asset = str(row.get("fee_asset") or base_symbol).upper()
             if fee > 0:
-                if asset in {symbol.upper(),base_symbol}: fee_usd = max(fee_usd, fee * ask)
-                elif asset in QUOTES: fee_usd = max(fee_usd, fee)
-        return {"fee_usd":fee_usd,"match":bool(row),"network_confirmed":False}
-    for row in records:
-        if not row: continue
+                if asset in {symbol.upper(), base_symbol.upper()}:
+                    fee_usd = max(fee_usd, fee * ask)
+                elif asset in QUOTES:
+                    fee_usd = max(fee_usd, fee)
+        return {"fee_usd": fee_usd, "match": bool(row), "network_confirmed": False}
+
+    for row in matching:
         enabled = row.get("dep") if direction == "dex2cex" else row.get("wd")
-        if enabled is not True: continue  # unknown is never confirmation
-        if not row.get("contract") or row["contract"] != expected_contract: continue
+        if enabled is not True:
+            continue
         fee_usd = 0.0
         fee = num(row.get("fee")) if direction == "cex2dex" else 0.0
         asset = str(row.get("fee_asset") or base_symbol).upper()
         if fee > 0:
-            if asset in {symbol.upper(),base_symbol.upper()}: fee_usd = fee * ask
-            elif asset in QUOTES: fee_usd = fee
-            else: continue  # fee asset cannot safely be valued
-        return {"fee_usd":fee_usd,"match":True,"min_deposit":num(row.get("min_deposit")),"min_withdraw":num(row.get("min_withdraw"))}
+            if asset in {symbol.upper(), base_symbol.upper()}:
+                fee_usd = fee * ask
+            elif asset in QUOTES:
+                fee_usd = fee
+            else:
+                continue
+        return {
+            "fee_usd": fee_usd,
+            "match": True,
+            "network_confirmed": True,
+            "min_deposit": num(row.get("min_deposit")),
+            "min_withdraw": num(row.get("min_withdraw")),
+        }
     return None
-
 
 # -------------------- Contract identity from CoinGecko --------------------
 CG_PLATFORM = {"binance-smart-chain":"bsc","base":"base","polygon-pos":"polygon","arbitrum-one":"arbitrum",
@@ -1067,9 +1107,7 @@ def track_cex_market_changes(state: dict, exchanges: dict) -> tuple[list[str], l
             continue
         current = set()
         for market in markets.values():
-            if not isinstance(market, dict) or market.get("active") is False:
-                continue
-            if market.get("spot") is False or market.get("type") not in (None, "spot"):
+            if not is_spot_market(market, str(market.get("symbol") or "")):
                 continue
             if str(market.get("quote") or "").upper() not in QUOTES:
                 continue
@@ -1279,6 +1317,16 @@ def parse_coincarp_page_count(document: str) -> int:
     return max(1, min(500, max(page_numbers, default=1)))
 
 
+def coincarp_page_batch(page_count: int, cursor: int, limit: int) -> tuple[list[int], int]:
+    """Return a bounded circular page batch and the next page cursor."""
+    count = max(1, int(page_count))
+    start = min(count, max(1, int(cursor)))
+    batch_size = min(count, max(1, int(limit)))
+    pages = [((start - 1 + offset) % count) + 1 for offset in range(batch_size)]
+    next_cursor = ((start - 1 + batch_size) % count) + 1
+    return pages, next_cursor
+
+
 def parse_coincarp_list_html(document: str) -> list[dict]:
     parser = _CoinCarpListParser()
     parser.feed(document or "")
@@ -1396,17 +1444,26 @@ def load_coincarp(state: dict, cex_symbols: set[str]) -> tuple[set[str], dict[st
         fresh: dict[str, dict] = {}
         successful_pages = 0
         expected_pages = 0
+        meme_next_cursor: int | None = None
         for url in COINCARP_LIST_PAGES:
             try:
                 first_html = fetch_coincarp_html(url)
                 page_urls = [url]
                 if url.rstrip("/") == "https://www.coincarp.com/category/memes":
                     page_count = parse_coincarp_page_count(first_html)
-                    page_urls.extend(
-                        f"https://www.coincarp.com/category/memes/pn_{page}.html"
-                        for page in range(2, page_count + 1)
+                    cursor = int(num(cache.get("meme_page_cursor")) or 1)
+                    pages, meme_next_cursor = coincarp_page_batch(
+                        page_count, cursor, COINCARP_MAX_LIST_PAGES
                     )
-                    print(f"CoinCarp meme pagination: {page_count} pages", file=sys.stderr)
+                    page_urls = [
+                        url if page == 1 else f"https://www.coincarp.com/category/memes/pn_{page}.html"
+                        for page in pages
+                    ]
+                    print(
+                        f"CoinCarp meme pagination: {page_count} total; "
+                        f"batch={pages[0]}-{pages[-1]} ({len(pages)} pages)",
+                        file=sys.stderr,
+                    )
                 expected_pages += len(page_urls)
                 for page_url in page_urls:
                     try:
@@ -1423,17 +1480,23 @@ def load_coincarp(state: dict, cex_symbols: set[str]) -> tuple[set[str], dict[st
             except Exception as exc:
                 print(f"CoinCarp list unavailable ({type(exc).__name__})", file=sys.stderr)
         if fresh:
+            merged = {
+                str(item.get("slug")): item
+                for item in old_assets if isinstance(item, dict) and item.get("slug")
+            }
+            for slug, item in fresh.items():
+                previous = merged.get(slug)
+                if previous and previous.get("symbol") and not item.get("symbol"):
+                    item["symbol"] = previous["symbol"]
+                merged[slug] = item
+            cache["assets"] = list(merged.values())
             if expected_pages > 0 and successful_pages == expected_pages:
-                cache["assets"] = list(fresh.values())
-                cache["fetched_at"] = now
-            else:
-                merged = {str(item.get("slug")): item for item in old_assets if isinstance(item, dict) and item.get("slug")}
-                for slug, item in fresh.items():
-                    previous = merged.get(slug)
-                    if previous and previous.get("symbol") and not item.get("symbol"):
-                        item["symbol"] = previous["symbol"]
-                    merged[slug] = item
-                cache["assets"] = list(merged.values())
+                if meme_next_cursor is not None:
+                    cache["meme_page_cursor"] = meme_next_cursor
+                    if meme_next_cursor == 1:
+                        cache["fetched_at"] = now
+                else:
+                    cache["fetched_at"] = now
             cache["details"] = details
         elif old_assets:
             print("CoinCarp unavailable; using cached discovery listings", file=sys.stderr)
