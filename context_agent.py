@@ -7,13 +7,12 @@ from typing import Any
 _SYMBOL = re.compile(r"\(([A-Z0-9]{2,12})\)")
 _PATTERNS = (
     ("exploit_or_hack", re.compile(r"hack|exploit|security incident|breach|stolen funds", re.I)),
-    ("deposit_withdrawal_suspension", re.compile(r"deposit.{0,20}(suspend|maintenance|disable)|withdraw.{0,20}(suspend|maintenance|disable)|suspend.{0,20}(deposit|withdraw)", re.I)),
+    ("deposit_withdrawal_suspension", re.compile(r"deposit.{0,20}(suspend|暂停|maintenance|disable)|withdraw.{0,20}(suspend|maintenance|disable)|suspend.{0,20}(deposit|withdraw)", re.I)),
     ("network_maintenance", re.compile(r"network upgrade|wallet maintenance|chain maintenance|node upgrade", re.I)),
     ("delisting_or_trading_halt", re.compile(r"delist|remove from spot|trading halt|trading suspension", re.I)),
     ("token_unlock_or_vesting", re.compile(r"token unlock|vesting|unlock schedule|large unlock", re.I)),
     ("spot_listing", re.compile(r"listing|available for spot trading", re.I)),
 )
-
 _CONTEXT: dict[str, list[dict[str, Any]]] = {}
 
 
