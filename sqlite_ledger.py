@@ -22,6 +22,14 @@ def connect(path: str | Path) -> sqlite3.Connection:
       kind TEXT NOT NULL, symbol TEXT NOT NULL, route TEXT NOT NULL,
       net_pct REAL, confidence TEXT NOT NULL, payload_json TEXT NOT NULL DEFAULT '{}'
     );
+    CREATE TABLE IF NOT EXISTS paper_trades (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL,
+      kind TEXT NOT NULL, symbol TEXT NOT NULL, route TEXT NOT NULL,
+      notional_usd REAL NOT NULL, net_pct REAL NOT NULL, pnl_usd REAL NOT NULL,
+      status TEXT NOT NULL DEFAULT 'snapshot_simulation',
+      payload_json TEXT NOT NULL DEFAULT '{}'
+    );
+    CREATE INDEX IF NOT EXISTS idx_paper_trades_ts ON paper_trades(ts DESC);
     CREATE INDEX IF NOT EXISTS idx_opportunities_ts ON opportunities(ts DESC);
     """)
     return db
@@ -90,6 +98,43 @@ def history_text(path: str | Path, limit: int = 8) -> str:
     return "\n".join(lines)
 
 
+def record_paper_trade(path: str | Path, kind: str, symbol: str, route: str,
+                       notional_usd: float, net_pct: float,
+                       payload: dict[str, Any] | None = None) -> None:
+    """Record a one-shot simulated round-trip snapshot; never sends an order."""
+    import json
+    notional = max(0.0, float(notional_usd))
+    net = float(net_pct)
+    pnl = notional * net / 100.0
+    with connect(path) as db:
+        db.execute(
+            "INSERT INTO paper_trades(ts,kind,symbol,route,notional_usd,net_pct,pnl_usd,status,payload_json) VALUES(?,?,?,?,?,?,?,?,?)",
+            (time.time(), str(kind), str(symbol), str(route), notional, net, pnl,
+             "snapshot_simulation", json.dumps(payload or {}, ensure_ascii=False, default=str)),
+        )
+
+
+def paper_summary_text(path: str | Path) -> str:
+    with connect(path) as db:
+        row = db.execute(
+            "SELECT COUNT(*), COALESCE(SUM(notional_usd),0), COALESCE(SUM(pnl_usd),0), COALESCE(AVG(net_pct),0) FROM paper_trades"
+        ).fetchone()
+        recent = db.execute(
+            "SELECT ts,kind,symbol,net_pct,pnl_usd FROM paper_trades ORDER BY ts DESC LIMIT 5"
+        ).fetchall()
+    count, volume, pnl, avg_net = row or (0, 0, 0, 0)
+    lines = [
+        "🧪 تقرير Paper Trading (محاكاة لقطة سعرية)",
+        f"عدد المحاكاة: {count} | إجمالي الحجم الافتراضي: {volume:.2f} USDT",
+        f"صافي الربح/الخسارة الافتراضي: {pnl:+.4f} USDT | متوسط الصافي: {avg_net:+.3f}%",
+        "هذه نتائج حسابية على عروض مؤكدة لحظة الفحص، وليست صفقات منفذة أو أرباحاً محققة.",
+    ]
+    for ts, kind, symbol, net, value in recent:
+        stamp = time.strftime("%m-%d %H:%M UTC", time.gmtime(ts))
+        lines.append(f"{stamp} | {kind} | {symbol} | {net:+.3f}% | {value:+.4f} USDT")
+    return "\n".join(lines)
+
+
 def poll_commands(token: str, chat_id: str, state: dict[str, Any],
                   db_path: str | Path, http_get, send_message) -> int:
     """Poll only the configured chat; persist offset to avoid replaying commands."""
@@ -119,5 +164,8 @@ def poll_commands(token: str, chat_id: str, state: dict[str, Any],
             handled += 1
         elif command == "/history":
             send_message(history_text(db_path))
+            handled += 1
+        elif command == "/paper":
+            send_message(paper_summary_text(db_path))
             handled += 1
     return handled
