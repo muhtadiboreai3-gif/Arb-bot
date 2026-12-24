@@ -24,7 +24,7 @@ class PancakeSwapWalletLinkTests(unittest.TestCase):
         self.assertEqual(inner["chain"], ["bsc"])
         self.assertEqual(inner["inputCurrency"], [self.stable])
         self.assertEqual(inner["outputCurrency"], [self.token])
-        self.assertEqual(outer["_needChain"], ["bnb"])
+        self.assertEqual(inner["_needChain"], ["bnb"])
 
     def test_sell_direction_reverses_pair_and_unsupported_chain_returns_empty(self):
         pool = {"dex": "pancakeswap-v3", "addr": self.token}
