@@ -72,6 +72,8 @@ jobs:
           GENESIS_API_KEY: ${{ secrets.GENESIS_API_KEY }}
           GENESIS_DEX_ENABLED: "1"
           GOPLUS_ACCESS_TOKEN: ${{ secrets.GOPLUS_ACCESS_TOKEN }}
+          HONEYPOT_API_KEY: ${{ secrets.HONEYPOT_API_KEY }}
+          TOKEN_SNIFFER_API_KEY: ${{ secrets.TOKEN_SNIFFER_API_KEY }}
           GOPLUS_ENABLED: "1"
           COINCARP_DISCOVERY: "1"
           COINGECKO_API_BASE: ${{ vars.COINGECKO_API_BASE }}

@@ -89,6 +89,14 @@ def configured_exchanges(raw: str) -> list[str]:
         if exchange and exchange not in DISABLED_EXCHANGES
     ))
 
+def is_spot_market(market: Any, symbol: str = "") -> bool:
+    """Accept only markets explicitly identified as spot; unknown market types are rejected."""
+    if not isinstance(market, dict) or market.get("active") is False:
+        return False
+    if market.get("spot") is not True or market.get("type") not in (None, "spot"):
+        return False
+    return ":" not in str(symbol or "")
+
 EXCHANGES = configured_exchanges(env("EXCHANGES", "bingx,binance,bybit,okx,kucoin,lbank,kraken,coinbase,bitget,mexc,htx"))
 
 QUOTES = {x.strip().upper() for x in env("QUOTE_CURRENCIES", "USDT").split(",") if x.strip()}
@@ -484,7 +492,7 @@ def fetch_exchange(requested: str):
         ticker = tickers.get(pair) or {}
         if not isinstance(ticker, dict): ticker = {}
         market = (getattr(exchange, "markets", {}) or {}).get(pair, {})
-        if not market or market.get("spot") is False or market.get("type") not in (None, "spot"): continue
+        if not is_spot_market(market, pair): continue
         if str(market.get("quote") or "").upper() not in QUOTES or ":" in str(pair): continue
         base = str(market.get("base") or ticker.get("base") or "").upper()
         bid, ask, last = num(ticker.get("bid")), num(ticker.get("ask")), num(ticker.get("last"))
