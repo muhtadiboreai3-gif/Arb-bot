@@ -201,8 +201,10 @@ def _bybit(symbols: list[str]) -> None:
         key = f"bybit:{market_symbol}"
         book_type = body.get("type")
         with _LOCK:
-            if book_type == "snapshot" or key not in _BYBIT_DEPTH:
+            if book_type == "snapshot":
                 _BYBIT_DEPTH[key] = {"bids": {}, "asks": {}}
+            elif key not in _BYBIT_DEPTH:
+                return
             book = _BYBIT_DEPTH[key]
             for side, target in (("b", book["bids"]), ("a", book["asks"])):
                 for level in data.get(side, []):
