@@ -62,6 +62,15 @@ jobs:
           AI_REVIEW_ENABLED: "1"
           AI_MULTI_AGENT_ENABLED: "1"
           OPENROUTER_MODEL: "openrouter/auto"
+          AI_SECURITY_API_KEY: ${{ secrets.AI_SECURITY_API_KEY }}
+          AI_SECURITY_API_URL: ${{ vars.AI_SECURITY_API_URL }}
+          AI_SECURITY_MODEL: ${{ vars.AI_SECURITY_MODEL }}
+          AI_ROUTE_API_KEY: ${{ secrets.AI_ROUTE_API_KEY }}
+          AI_ROUTE_API_URL: ${{ vars.AI_ROUTE_API_URL }}
+          AI_ROUTE_MODEL: ${{ vars.AI_ROUTE_MODEL }}
+          AI_DATA_API_KEY: ${{ secrets.AI_DATA_API_KEY }}
+          AI_DATA_API_URL: ${{ vars.AI_DATA_API_URL }}
+          AI_DATA_MODEL: ${{ vars.AI_DATA_MODEL }}
           BINGX_API_KEY: ${{ secrets.BINGX_API_KEY }}
           BINGX_API_SECRET: ${{ secrets.BINGX_API_SECRET }}
           EXCHANGE_CREDENTIALS_JSON: ${{ secrets.EXCHANGE_CREDENTIALS_JSON }}
