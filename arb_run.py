@@ -40,7 +40,7 @@ def format_alert(row: tuple) -> str:
     ]
 
     if m.REQUIRE_CONFIRMED_NETWORK:
-        status = "تم التحقق من توافق الشبكة واتجاه التحويل" if (network or {}).get("match") else "توافق الشبكة واتجاه التحويل غير مؤكد"
+        status = ("تم التحقق من توافق الشبكة فقط؛ توفر الإيداع/السحب لدى المنصة غير مؤكد" if (network or {}).get("match") else "توافق الشبكة غير مؤكد؛ توفر الإيداع/السحب لدى المنصة غير مفحوص")
     else:
         status = f"حالة {transfer} على CEX غير مفحوصة وفق الإعداد الحالي"
     lines.append(f"⚠️ {status}; تحقق من المنصة قبل أي تحويل.")
