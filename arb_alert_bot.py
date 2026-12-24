@@ -125,7 +125,7 @@ MEME_MIN_NET, MEME_MIN_AGE_H = envf("MEME_MIN_NET_PCT", 8), envf("MEME_MIN_AGE_H
 MEME_MIN_TXNS, MEME_SLIPPAGE = int(envf("MEME_MIN_TXNS", 0)), envf("MEME_EXTRA_SLIPPAGE_PCT", 2)
 # Kyber route confirmation is separate from CEX deposit/withdraw network confirmation.
 WALLET_CONFIRM = env("WALLET_CONFIRM", "1") == "1"
-REQUIRE_CONFIRMED_NETWORK = env("REQUIRE_CONFIRMED_NETWORK", "0") == "1"
+REQUIRE_CONFIRMED_NETWORK = env("REQUIRE_CONFIRMED_NETWORK", "1") == "1"
 UNKNOWN_CEX_WITHDRAW_FEE_USD = max(0.0, envf("UNKNOWN_CEX_WITHDRAW_FEE_USD", 1.0))
 WALLET_MAX = max(0, int(envf("WALLET_MAX_CHECKS", 25)))
 SKIP_AMBIGUOUS = env("SKIP_AMBIGUOUS", "1") == "1"
@@ -1958,7 +1958,7 @@ def pool_tier(pool: dict) -> str | None:
     if MEME_MODE:
         if pool["liq"]>=MEME_MIN_LIQ and pool["vol"]>=MEME_MIN_VOL and pool["txn"]>=MEME_MIN_TXNS and pool["age_h"]>=MEME_MIN_AGE_H: return "risky"
         return None
-    if pool["liq"]>=MIN_LIQ and pool["vol"]>=MIN_VOL and pool["txn"]>=MIN_TXNS and pool["age_h"]>=MIN_AGE_H: return "normal"
+    if pool["liq"]>=MIN_LIQ and pool["age_h"]>=MIN_AGE_H: return "normal"
     return None
 
 

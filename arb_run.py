@@ -39,10 +39,12 @@ def format_alert(row: tuple) -> str:
         "✅ عنوان العقد مطابق لهوية CoinGecko؛ السعر يتغير بسرعة وقابلية التنفيذ غير مضمونة.",
     ]
 
-    if m.REQUIRE_CONFIRMED_NETWORK:
-        status = ("تم التحقق من توافق الشبكة فقط؛ توفر الإيداع/السحب لدى المنصة غير مؤكد" if (network or {}).get("match") else "توافق الشبكة غير مؤكد؛ توفر الإيداع/السحب لدى المنصة غير مفحوص")
+    if (network or {}).get("network_confirmed") is True:
+        status = f"تم التحقق آلياً من تطابق العقد وتفعيل {transfer} على الشبكة لدى المنصة؛ قد تتغير الحالة بعد الفحص."
+    elif (network or {}).get("match"):
+        status = f"تطابق الشبكة/العقد فقط؛ تفعيل {transfer} لدى المنصة غير مؤكد."
     else:
-        status = f"حالة {transfer} على CEX غير مفحوصة وفق الإعداد الحالي"
+        status = f"تفعيل {transfer} على الشبكة لدى المنصة غير مؤكد؛ لا تعتمد على التنبيه للتحويل."
     lines.append(f"⚠️ {status}; تحقق من المنصة قبل أي تحويل.")
 
     fee_usd = m.num((network or {}).get("fee_usd"))
