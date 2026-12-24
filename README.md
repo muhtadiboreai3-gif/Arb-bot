@@ -64,4 +64,4 @@ python arb_run.py
 - عند تعطل المزود أو رجوع استجابة غير صالحة، تُرسل التنبيهات الأصلية دون تعديل.
 - أضف المفتاح من Settings → Secrets and variables → Actions → New repository secret. لا تضعه في ملفات المستودع.
 
-اختبارات الطبقة: `python -m unittest tests.test_ai_review -v`.
+اختبارات الطبقة: `python -m unittest discover -s tests -p 'test_ai_review.py' -v`.
