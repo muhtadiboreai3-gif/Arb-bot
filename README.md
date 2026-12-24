@@ -150,6 +150,15 @@ python -m unittest discover -s tests -v
 الإعدادات: `TRIANGULAR_ENABLED=1`، `TRIANGULAR_MIN_NET_PCT=0.2`، `TRIANGULAR_MAX_LEADS=100`. يمكن تعطيل الاكتشاف بوضع `TRIANGULAR_ENABLED=0`. لا يضيف هذا المسار أي تداول أو تحويل تلقائي.
 
 
+## Independent multi-agent AI advisory (optional)
+
+When `OPENROUTER_API_KEY` is configured, the scheduled scanner can run three independent specialist reviews in parallel:
+- Security/token-risk reviewer.
+- Network and transfer-route reviewer.
+- Data-quality and execution-evidence reviewer.
+
+A deterministic supervisor merges only short notes returned by the specialists. Partial provider failures do not remove alerts. The AI layer cannot discover candidates, change prices or net profit, change eligibility, suppress alerts, or execute trades. The feature is enabled in the GitHub Actions workflow with `AI_MULTI_AGENT_ENABLED=1`; it makes up to three OpenRouter requests per alert batch, so provider usage may incur API charges. If the key is absent or the provider fails, original alerts are preserved and the deterministic scanner continues.
+
 ## Premium-style strategy and specialist-agent review (Spot / read-only)
 
 This implementation is inspired by publicly described scanner techniques; it is an independent implementation, not copied proprietary source code.
