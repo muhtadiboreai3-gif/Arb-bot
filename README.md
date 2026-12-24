@@ -87,3 +87,23 @@ to monitor Solana's private/validator-side transaction flow.
 Configure repository Actions secrets `MEV_WSS_URLS_JSON` and `MEV_RPC_URLS_JSON`, optionally
 `MEV_ROUTER_ADDRESSES_JSON`, and retain the existing Telegram secrets. See [MEV_README.md](MEV_README.md)
 for setup, limitations, and tests. The observer is disabled when endpoints are absent.
+
+
+## مصادر الأربيتراج الخارجية (إضافية وليست مرجع تنفيذ)
+
+### Genesis Arbitrage API
+- أضيف موصل قراءة فقط لنقطتي `/arbitrage/spot-spot` و`/arbitrage/dex-spot`؛ الأخيرة قد تتطلب خطة Pro/Max.
+- أضف سر GitHub Actions باسم `GENESIS_API_KEY`، ويمكن تعطيل DEX عبر `GENESIS_DEX_ENABLED=0`. لا تضع المفتاح داخل الكود.
+- تُستخدم النتائج لاكتشاف الرموز فقط. تُرفض أي إشارة يظهر فيها Gate/Gate.io في أي طرف، ثم يعيد الماسح التحقق من هوية العقد والسوق ودفتر الأوامر وعرض DEX وصافي التكاليف. لا تُعامل نسبة السبريد الخارجية كربح مضمون.
+- تُخزّن قائمة الرموز مؤقتاً وفق `GENESIS_CACHE_TTL_SECONDS` (الافتراضي 300 ثانية، والحد الأدنى 60 ثانية). أخطاء 403/429/503 لا توقف الماسح.
+
+### ArbitrageScanner API
+الموصل الموجود سابقاً يستعمل `ARBITRAGESCANNER_API_KEY` ويستورد فرص spot-spot كرموز مراقبة فقط. لا يُسمح لبيانات المزود بتجاوز فحوص الماسح الداخلية أو فلتر Gate.
+
+### المصادر الأخرى من القائمة
+- **P2P.Army:** واجهة API العامة التي أمكن التحقق منها تخص بيانات P2P/أسعار الصرف، ولم يتأكد أنها توفر إشارات DEX–CEX. لذلك لم نربط endpoint غير مناسب.
+- **SpreadScan:** يعرض مقارنة الأسعار والسيولة والرسوم وحالة التحويل، لكن لم نعثر على توثيق API عام موثوق. يلزم API أو webhook رسمي من المزود قبل ربطه.
+- **BJF Crypto Arbitrage Scanner المجاني:** تطبيق Windows مستقل؛ لم يُعلن عن API للنسخة المجانية. يستخدم للمقارنة اليدوية فقط، ولا يجري البوت كشطاً لواجهة التطبيق أو هندسة عكسية له.
+- **CexDexSpreadScanner Telegram:** إشارات القناة تُعامل كمصدر بشري غير موثوق فقط. لا يجري تسجيل دخول userbot أو قراءة جلسات خاصة؛ يلزم Bot API مع صلاحية قانونية/إدارية للقناة أو webhook رسمي. وتُرفض إشارات Gate حتى عند إدخالها مستقبلاً.
+
+لا توجد مفاتيح Genesis أو ArbitrageScanner داخل المستودع. من دون مفاتيح API صالحة سيستمر البوت بمصادره الحالية دون توقف، ولن تظهر نتائج هذين المزودين. هذه الموصلات لا تنفذ أوامر تداول أو تحويلات.
