@@ -1119,7 +1119,7 @@ class ZRunnerMergeTests(unittest.TestCase):
         text = self.runner.format_alert(row)
         self.assertIn("مصدر بيانات المجمع: PancakeSwap", text)
         self.assertIn("bkcode.vip", text)
-        self.assertIn("المراجعة اليدوية فقط", text)
+        self.assertIn("للمراجعة اليدوية فقط", text)
         self.assertNotIn("sendTransaction", text)
 
     def test_address_fallback_replaces_unverified_symbol_lookalike(self):
