@@ -83,6 +83,13 @@ def observe_scan(path: str | Path, opportunities: Iterable[dict[str, Any]],
     return counts
 
 
+def pending_symbols(path: str | Path) -> set[str]:
+    """Symbols needing follow-up scans; bypass alert cooldown without re-alerting."""
+    with _db(path) as db:
+        rows = db.execute("SELECT DISTINCT symbol FROM paper_signals WHERE status='pending'").fetchall()
+    return {str(row[0]) for row in rows if row and row[0]}
+
+
 def summary(path: str | Path) -> dict[str, Any]:
     with _db(path) as db:
         totals = db.execute(
