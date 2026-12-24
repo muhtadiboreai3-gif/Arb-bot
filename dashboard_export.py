@@ -50,6 +50,7 @@ def format_alert(row: tuple) -> str:
         "risky": bool(risky),
         "networkMatch": bool(network.get("match")),
         "networkChecked": bool(network),
+        "depositWithdrawChecked": False,
     })
     return _format_dex(row)
 
