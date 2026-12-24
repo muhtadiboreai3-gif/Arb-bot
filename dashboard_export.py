@@ -9,6 +9,7 @@ from typing import Any
 
 import arb_run  # applies the repository's existing read-only patches
 from wallet_links import bitget_wallet_pancakeswap_url, is_pancakeswap_pool
+import market_ws
 
 m = arb_run.m
 OUT = Path("docs/data.json")
@@ -104,7 +105,13 @@ def export(ok: bool, error: str | None = None) -> None:
     diagnostics = getattr(m, "CEX_DIAGNOSTICS", {})
     if not isinstance(diagnostics, dict):
         diagnostics = {}
+    ws_health = {}
+    for exchange in ("binance", "okx", "bybit"):
+        fresh = sum(1 for symbol in market_ws._symbols()
+                    if market_ws.get_cached_book(exchange, symbol) is not None)
+        ws_health[exchange] = {"freshBooks": fresh, "watchSymbols": len(market_ws._symbols())}
     data = {
+        "websocket": ws_health,
         "updated": time.time(),
         "started": _scan_started,
         "durationSeconds": round(time.time() - _scan_started, 2),
