@@ -69,3 +69,21 @@ python arb_run.py
 
 ## Exchange exclusion
 Gate.io (CCXT IDs `gate` and `gateio`) is explicitly disabled in the scanner. It is filtered even if the repository-level `EXCHANGES` variable still contains it, and Gate fee variables are no longer passed by the workflow. No Gate.io market scanning or Gate.io opportunity alerts should be produced by this version.
+
+
+## MEV Intelligence Observer (optional, read-only)
+
+An additional workflow `.github/workflows/mev-observer.yml` watches pending EVM transaction hashes
+when explicitly enabled and configured with trusted WebSocket and HTTPS RPC providers. It classifies
+a small set of common DEX swap and Aave flash-loan selectors as **unverified leads**, estimates a
+rough gas ceiling in the native asset, and can send Telegram alerts. It includes a read-only
+`eth_call` / `eth_estimateGas` helper for explicitly supplied candidate calldata.
+
+This observer does not calculate guaranteed backrun profit, build or submit flash-loan bundles,
+sign transactions, or perform sandwich/front-running. It is not an automated MEV trading bot.
+Solana's existing Jupiter quote path remains unchanged; this EVM mempool observer does not claim
+to monitor Solana's private/validator-side transaction flow.
+
+Configure repository Actions secrets `MEV_WSS_URLS_JSON` and `MEV_RPC_URLS_JSON`, optionally
+`MEV_ROUTER_ADDRESSES_JSON`, and retain the existing Telegram secrets. See [MEV_README.md](MEV_README.md)
+for setup, limitations, and tests. The observer is disabled when endpoints are absent.
