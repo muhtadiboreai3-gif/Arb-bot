@@ -20,6 +20,9 @@ MAX_SYMBOLS = max(1, min(100, int(os.getenv("WS_MAX_SYMBOLS", "40"))))
 STALE_AFTER = max(2, int(os.getenv("WS_STALE_AFTER_SECONDS", "8")))
 _LOCK = threading.Lock()
 _BOOKS: dict[str, dict[str, Any]] = {}
+_BYBIT_DEPTH: dict[str, dict[str, dict[float, float]]] = {}
+_DISK_CACHE: dict[str, dict[str, Any]] = {}
+_DISK_MTIME = 0.0
 
 
 def _symbols() -> list[str]:
@@ -61,8 +64,89 @@ def get_cached_book(exchange: str, symbol: str, max_age: int | None = None) -> d
         return dict(row)
 
 
+def _save_depth(exchange: str, symbol: str, bids: list, asks: list) -> None:
+    def normalize(levels):
+        out = []
+        for level in levels or []:
+            try:
+                price, qty = float(level[0]), float(level[1])
+                if price > 0 and qty > 0:
+                    out.append([price, qty])
+            except (TypeError, ValueError, IndexError):
+                continue
+        return out
+    bid_rows, ask_rows = normalize(bids), normalize(asks)
+    bid_rows.sort(key=lambda x: x[0], reverse=True)
+    ask_rows.sort(key=lambda x: x[0])
+    if not bid_rows or not ask_rows or bid_rows[0][0] > ask_rows[0][0]:
+        return
+    key = f"{exchange}:{symbol}"
+    with _LOCK:
+        _BOOKS[key] = {"exchange": exchange, "symbol": symbol,
+                       "bid": bid_rows[0][0], "ask": ask_rows[0][0],
+                       "bids": bid_rows, "asks": ask_rows, "ts": time.time()}
+        snapshot = dict(_BOOKS)
+    CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    tmp = CACHE_PATH.with_name(CACHE_PATH.name + f".{exchange}.{threading.get_ident()}.tmp")
+    tmp.write_text(json.dumps(snapshot, separators=(",", ":")), encoding="utf-8")
+    tmp.replace(CACHE_PATH)
+
+
+def get_cached_depth(exchange: str, symbol: str, max_age: int | None = None) -> dict[str, Any] | None:
+    """Read a fresh depth snapshot written by the separate WebSocket service."""
+    global _DISK_MTIME, _DISK_CACHE
+    age_limit = STALE_AFTER if max_age is None else max(1, int(max_age))
+    try:
+        mtime = CACHE_PATH.stat().st_mtime
+        if mtime != _DISK_MTIME:
+            data = json.loads(CACHE_PATH.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                _DISK_CACHE = data
+                _DISK_MTIME = mtime
+        key = f"{exchange.lower()}:{symbol.upper()}"
+        row = _DISK_CACHE.get(key)
+        if not isinstance(row, dict) or time.time() - float(row.get("ts", 0)) > age_limit:
+            return None
+        if not row.get("bids") or not row.get("asks"):
+            return None
+        return dict(row)
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def vwap_quote(levels: list, quote_amount: float) -> float | None:
+    """VWAP for spending/receiving a fixed quote-currency amount."""
+    remaining, base_filled = float(quote_amount), 0.0
+    if remaining <= 0:
+        return None
+    for price, quantity in levels or []:
+        take = min(remaining, float(price) * float(quantity))
+        if price <= 0 or quantity <= 0 or take <= 0:
+            continue
+        base_filled += take / float(price)
+        remaining -= take
+        if remaining <= max(1e-8, quote_amount * 1e-8):
+            break
+    return quote_amount / base_filled if base_filled > 0 and remaining <= max(1e-8, quote_amount * 1e-8) else None
+
+
+def vwap_base(levels: list, base_amount: float) -> float | None:
+    """VWAP for selling an exact base-asset quantity."""
+    remaining, proceeds = float(base_amount), 0.0
+    if remaining <= 0:
+        return None
+    for price, quantity in levels or []:
+        take = min(remaining, float(quantity))
+        if price > 0 and take > 0:
+            proceeds += take * float(price)
+            remaining -= take
+        if remaining <= max(1e-12, base_amount * 1e-8):
+            break
+    return proceeds / base_amount if proceeds > 0 and remaining <= max(1e-12, base_amount * 1e-8) else None
+
+
 def _binance(symbols: list[str]) -> None:
-    streams = "/".join(s.replace("/", "").lower() + "@bookTicker" for s in symbols)
+    streams = "/".join(s.replace("/", "").lower() + "@depth20@100ms" for s in symbols)
     url = "wss://stream.binance.com:9443/stream?streams=" + streams
 
     def on_message(_ws, message):
@@ -70,7 +154,7 @@ def _binance(symbols: list[str]) -> None:
         market = str(body.get("s", ""))
         if market.endswith("USDT"):
             symbol = market[:-4] + "/USDT"
-            _save("binance", symbol, body.get("b"), body.get("a"))
+            _save_depth("binance", symbol, body.get("bids", []), body.get("asks", []))
 
     websocket.WebSocketApp(url, on_message=on_message).run_forever(ping_interval=20, ping_timeout=10)
 
@@ -89,14 +173,14 @@ def _okx(symbols: list[str]) -> None:
         symbol = str(arg.get("instId", "")).replace("-", "/")
         bids, asks = levels.get("bids", []), levels.get("asks", [])
         if bids and asks:
-            _save("okx", symbol, bids[0][0], asks[0][0])
+            _save_depth("okx", symbol, bids, asks)
     websocket.WebSocketApp("wss://ws.okx.com:8443/ws/v5/public",
                            on_open=on_open, on_message=on_message).run_forever(
                                ping_interval=20, ping_timeout=10)
 
 
 def _bybit(symbols: list[str]) -> None:
-    args = ["orderbook.1." + s.replace("/", "") for s in symbols]
+    args = ["orderbook.50." + s.replace("/", "") for s in symbols]
     def on_open(ws):
         ws.send(json.dumps({"op": "subscribe", "args": args}))
     def on_message(_ws, message):
@@ -106,10 +190,27 @@ def _bybit(symbols: list[str]) -> None:
         symbol = topic.rsplit(".", 1)[-1]
         if not symbol:
             return
-        bids, asks = data.get("b", []), data.get("a", [])
+        market_symbol = symbol[:-4] + "/USDT" if symbol.endswith("USDT") else symbol
+        key = f"bybit:{market_symbol}"
+        book_type = body.get("type")
+        with _LOCK:
+            if book_type == "snapshot" or key not in _BYBIT_DEPTH:
+                _BYBIT_DEPTH[key] = {"bids": {}, "asks": {}}
+            book = _BYBIT_DEPTH[key]
+            for side, target in (("b", book["bids"]), ("a", book["asks"])):
+                for level in data.get(side, []):
+                    try:
+                        price, qty = float(level[0]), float(level[1])
+                    except (TypeError, ValueError, IndexError):
+                        continue
+                    if qty <= 0:
+                        target.pop(price, None)
+                    elif price > 0:
+                        target[price] = qty
+            bids = [[p, q] for p, q in sorted(book["bids"].items(), reverse=True)[:50]]
+            asks = [[p, q] for p, q in sorted(book["asks"].items())[:50]]
         if bids and asks:
-            _save("bybit", symbol[:-4] + "/USDT" if symbol.endswith("USDT") else symbol,
-                  bids[0][0], asks[0][0])
+            _save_depth("bybit", market_symbol, bids, asks)
     websocket.WebSocketApp("wss://stream.bybit.com/v5/public/spot",
                            on_open=on_open, on_message=on_message).run_forever(
                                ping_interval=20, ping_timeout=10)
