@@ -150,6 +150,18 @@ python -m unittest discover -s tests -v
 الإعدادات: `TRIANGULAR_ENABLED=1`، `TRIANGULAR_MIN_NET_PCT=0.2`، `TRIANGULAR_MAX_LEADS=100`. يمكن تعطيل الاكتشاف بوضع `TRIANGULAR_ENABLED=0`. لا يضيف هذا المسار أي تداول أو تحويل تلقائي.
 
 
+## Premium-style strategy and specialist-agent review (Spot / read-only)
+
+This implementation is inspired by publicly described scanner techniques; it is an independent implementation, not copied proprietary source code.
+
+- The existing deterministic scanner remains responsible for discovery, contract identity, DEX quotes, CEX order-book depth and net-profit calculation.
+- Every already-confirmed CEX–DEX alert is additionally reviewed by six deterministic specialist agents: net-profit evidence, liquidity, market activity, pool maturity, route consistency and token identity.
+- A supervisor combines their bounded scores into an explainable 0–100 advisory grade and lists missing/uncertain evidence. The score is informational only: it cannot create an opportunity, change the scanner's net-profit calculation, or override the scanner's accept/reject decision.
+- Existing OpenRouter review remains an optional language-model commentary layer. It is not a source of prices or execution authority; without `OPENROUTER_API_KEY`, the deterministic scanner and specialist review continue to work.
+- No exchange keys are needed for these review agents. No order placement, transaction signing, withdrawal or transfer capability is included.
+
+The specialist review is integrated into the Telegram alert formatter in `arb_run.py`. Run `python -m unittest discover -s tests -v` to test it.
+
 ## OpenOcean read-only quote provider (optional)
 - Added a quote-only adapter for OpenOcean V4 on Ethereum, BNB Chain, Base, Polygon, Arbitrum, Optimism, Avalanche and Linea.
 - When enabled, the scanner compares validated OpenOcean output with KyberSwap and uses the higher quoted output for its existing order-book, fee, network-cost and profit checks.
