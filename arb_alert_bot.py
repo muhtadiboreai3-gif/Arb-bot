@@ -26,6 +26,7 @@ from price_sanity import compare_reference_price
 from advanced_scanners import triangular_ticker_leads
 from alert_intelligence import format_scan_diagnostic, select_triangular_alerts
 from sqlite_ledger import record_scan, record_opportunity, record_paper_trade, poll_commands
+from announcement_monitor import fetch_official_announcements
 try:
     import ccxt
 except ImportError:
@@ -2324,6 +2325,9 @@ def main() -> None:
     state=load_state(); state.setdefault("cool",{}); state.setdefault("nodex",{})
     now=time.time()
     bingx_announcement_alerts, bingx_listing_symbols = fetch_bingx_announcements(state)
+    official_announcement_alerts, official_listing_symbols = fetch_official_announcements(state)
+    bingx_announcement_alerts.extend(official_announcement_alerts)
+    bingx_listing_symbols = sorted(set(bingx_listing_symbols) | set(official_listing_symbols))
     cex_started=time.monotonic()
     books,exchanges,currencies=fetch_exchange_batch(EXCHANGES)
     triangle_leads = triangular_ticker_leads(
