@@ -19,6 +19,7 @@ import requests
 from requests.adapters import HTTPAdapter
 from lbank_v3 import LBankV3
 from external_source_utils import parse_genesis_rows
+from goplus_security import apply_token_tax, parse_goplus_security
 try:
     import ccxt
 except ImportError:
@@ -157,6 +158,10 @@ GENESIS_API_KEY = env("GENESIS_API_KEY", "").strip()
 GENESIS_API_BASE = env("GENESIS_API_BASE", "https://api.genesisarbitrage.com/v1").rstrip("/")
 GENESIS_CACHE_TTL = max(60, envf("GENESIS_CACHE_TTL_SECONDS", 300))
 GENESIS_DEX_ENABLED = env("GENESIS_DEX_ENABLED", "1") == "1"
+GOPLUS_ENABLED = env("GOPLUS_ENABLED", "1") == "1"
+GOPLUS_FAIL_CLOSED = env("GOPLUS_FAIL_CLOSED", "1") == "1"
+GOPLUS_MAX_TAX_PCT = max(0.0, min(100.0, envf("GOPLUS_MAX_TAX_PCT", 10.0)))
+GOPLUS_CACHE_TTL = max(60, envf("GOPLUS_CACHE_TTL_SECONDS", 3600))
 STATE_FILE = Path(env("STATE_FILE", "state.json"))
 TG_TOKEN, TG_CHAT = os.getenv("TELEGRAM_TOKEN", "").strip(), os.getenv("TELEGRAM_CHAT_ID", "").strip()
 BINGX_KEY, BINGX_SECRET = os.getenv("BINGX_API_KEY", "").strip(), os.getenv("BINGX_API_SECRET", "").strip()
@@ -181,6 +186,8 @@ LIMITER_GECKOTERMINAL = Limiter(6.1)
 LIMITER_BIRDEYE = Limiter(1.05)
 LIMITER_ARBITRAGESCANNER = Limiter(1.05)
 LIMITER_GENESIS = Limiter(1.0)
+LIMITER_GOPLUS = Limiter(0.5)
+GOPLUS_SECURITY_CACHE: dict[str, tuple[float, dict]] = {}
 LIMITER_COINCARP = Limiter(1.0)
 
 CEX_DIAGNOSTICS: dict[str, dict] = {}
@@ -1812,6 +1819,41 @@ def estimate_net(direction: str, ex: str, bid: float, ask: float, dex_price: flo
     return gross*100-costs/TRADE_SIZE*100
 
 
+# -------------------- BSC token security (GoPlus, read-only) --------------------
+def get_goplus_security(chain: str, address: str) -> dict:
+    """Fetch/cache GoPlus security metadata. Unknown data is never interpreted as clean."""
+    if not GOPLUS_ENABLED or chain != "bsc":
+        return {"known": True, "blocked": False, "buy_tax": 0.0, "sell_tax": 0.0}
+    normalized = contract(address)
+    if not normalized:
+        return {"known": False, "blocked": True, "reason": "invalid_contract"}
+    key = normalized.lower()
+    cached = GOPLUS_SECURITY_CACHE.get(key)
+    now = time.time()
+    if cached and now - cached[0] < GOPLUS_CACHE_TTL:
+        return cached[1]
+    result = {"known": False, "blocked": True, "reason": "provider_unavailable"}
+    try:
+        LIMITER_GOPLUS.wait()
+        response = requests.get(
+            f"https://api.gopluslabs.io/api/v1/token_security/56",
+            params={"contract_addresses": normalized},
+            headers={"Accept": "application/json", "User-Agent": "arb-alert/5.0"},
+            timeout=8,
+        )
+        response.raise_for_status()
+        result = parse_goplus_security(response.json(), normalized)
+        if result.get("known") and (
+            result.get("buy_tax", 1.0) * 100 > GOPLUS_MAX_TAX_PCT
+            or result.get("sell_tax", 1.0) * 100 > GOPLUS_MAX_TAX_PCT
+        ):
+            result = {**result, "blocked": True, "reason": "tax_above_configured_limit"}
+    except Exception as exc:
+        print(f"GoPlus BSC security unavailable ({type(exc).__name__})", file=sys.stderr)
+    GOPLUS_SECURITY_CACHE[key] = (now, result)
+    return result
+
+
 # -------------------- Actual read-only route quote --------------------
 DECIMALS_CACHE: dict[tuple[str,str],int] = {}
 
@@ -1882,6 +1924,8 @@ def confirmed_solana_net(direction: str,exchange: str,symbol: str,pool: dict,bid
     if direction=="dex2cex":
         out,route_cost=jupiter_quote(stable,addr,int(Decimal(str(TRADE_SIZE))*Decimal(10)**stable_dec))
         token_amount=out/(10**decimals)/multiplier
+        if security is not None:
+            token_amount=apply_token_tax(token_amount, security.get("buy_tax"))
         actual_bid=orderbook_sell_vwap(exchange_obj,pair,token_amount)
         if not actual_bid: raise ValueError("CEX bid depth cannot fill Jupiter output")
         usd=token_amount*actual_bid*(1-fee)
@@ -1901,6 +1945,9 @@ def confirmed_net(direction: str,exchange: str,symbol: str,chain: str,pool: dict
     if not stable: raise ValueError("stable asset contract missing")
     stable_dec=int(cfg.get("stable_decimals",6)); addr=pool["addr"]; decimals=token_decimals(chain,addr)
     _,multiplier=split_multiplier(symbol); fee=cex_fee_pct(exchange)/100
+    security = pool.get("goplus_security") if chain == "bsc" and GOPLUS_ENABLED else None
+    if chain == "bsc" and GOPLUS_ENABLED and (not isinstance(security, dict) or not security.get("known") or security.get("blocked")):
+        raise ValueError("BSC token security is unknown or blocked by GoPlus")
     if direction=="dex2cex":
         out,route_cost=kyber_quote(chain,stable,addr,int(Decimal(str(TRADE_SIZE))*Decimal(10)**stable_dec))
         token_amount=out/(10**decimals)/multiplier
@@ -1909,6 +1956,8 @@ def confirmed_net(direction: str,exchange: str,symbol: str,chain: str,pool: dict
         usd=token_amount*actual_bid*(1-fee)
     else:
         amount=TRADE_SIZE/ask*(1-fee)*multiplier
+        if security is not None:
+            amount=apply_token_tax(amount, security.get("sell_tax"))
         out,route_cost=kyber_quote(chain,addr,stable,int(Decimal(str(amount))*Decimal(10)**decimals))
         usd=out/(10**stable_dec)
     network_cost=max(gas_cost(chain),route_cost)
@@ -2310,6 +2359,12 @@ def main() -> None:
             if direction=="cex2dex" and ask<=0:continue
             preliminary=estimate_net(direction,ex,bid,ask,price,pool["liq"],risky,gas_cost(chain))
             if preliminary<threshold or preliminary<=0:continue
+            if chain == "bsc" and GOPLUS_ENABLED:
+                security = get_goplus_security(chain, pool["addr"])
+                if not security.get("known") or security.get("blocked"):
+                    diag["token_security_rejected"] = diag.get("token_security_rejected", 0) + 1
+                    continue
+                pool["goplus_security"] = security
             network=verify_network(ex,currencies.get(ex,{}),symbol,chain,direction,pool["addr"],ask)
             if network is None:diag["network_rejected"]+=1;continue
             candidates.append((preliminary,symbol,ex,chain,direction,bid,ask,exact,price,pool,risky,network,exchanges[ex],pair))
