@@ -86,7 +86,7 @@ def configured_exchanges(raw: str) -> list[str]:
         if exchange and exchange not in DISABLED_EXCHANGES
     ))
 
-EXCHANGES = configured_exchanges(env("EXCHANGES", "bingx,binance,bybit,okx,kucoin,lbank,kraken,coinbase"))
+EXCHANGES = configured_exchanges(env("EXCHANGES", "bingx,binance,bybit,okx,kucoin,lbank,kraken,coinbase,bitget,mexc,htx"))
 
 QUOTES = {x.strip().upper() for x in env("QUOTE_CURRENCIES", "USDT").split(",") if x.strip()}
 TRADE_SIZE = envf("TRADE_SIZE", 10)
