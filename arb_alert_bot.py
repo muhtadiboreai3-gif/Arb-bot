@@ -20,6 +20,7 @@ from requests.adapters import HTTPAdapter
 from lbank_v3 import LBankV3
 from external_source_utils import parse_genesis_rows
 from goplus_security import apply_token_tax, parse_goplus_security
+from advanced_scanners import triangular_ticker_leads
 try:
     import ccxt
 except ImportError:
@@ -111,6 +112,9 @@ MAX_ALERTS = max(1, int(envf("MAX_ALERTS", 15)))
 CEX_CEX_ENABLED = env("CEX_CEX_ENABLED", "1") == "1"
 CEX_CEX_MIN_NET_PCT = max(0.0, envf("CEX_CEX_MIN_NET_PCT", 0.5))
 CEX_CEX_MAX_PAIRS = max(1, min(250, int(envf("CEX_CEX_MAX_PAIRS", 60))))
+TRIANGULAR_ENABLED = env("TRIANGULAR_ENABLED", "1") == "1"
+TRIANGULAR_MIN_NET_PCT = envf("TRIANGULAR_MIN_NET_PCT", 0.2)
+TRIANGULAR_MAX_LEADS = max(1, min(500, int(envf("TRIANGULAR_MAX_LEADS", 100))))
 MAX_MARKETS_PER_EXCHANGE = max(1, int(envf("MAX_MARKETS_PER_EXCHANGE", 2500)))
 ORDERBOOK_DEPTH = max(1, min(500, int(envf("ORDERBOOK_DEPTH", 100))))
 BUDGET_MIN, COOLDOWN_MIN = max(1, envf("RUN_BUDGET_MIN", 4)), envf("COOLDOWN_MIN", 60)
@@ -2219,6 +2223,14 @@ def main() -> None:
     bingx_announcement_alerts, bingx_listing_symbols = fetch_bingx_announcements(state)
     cex_started=time.monotonic()
     books,exchanges,currencies=fetch_exchange_batch(EXCHANGES)
+    triangle_leads = triangular_ticker_leads(
+        books, QUOTES, FEES, TRIANGULAR_MIN_NET_PCT, TRIANGULAR_MAX_LEADS
+    ) if TRIANGULAR_ENABLED else []
+    print("triangular_ticker_discovery:", json.dumps({
+        "enabled": TRIANGULAR_ENABLED, "leads": len(triangle_leads),
+        "minimum_ticker_net_pct": TRIANGULAR_MIN_NET_PCT,
+        "classification": "ticker_lead_unconfirmed",
+    }, sort_keys=True), flush=True)
     cex_market_listing_symbols, cex_market_change_alerts = track_cex_market_changes(state, exchanges)
     bingx_listing_symbols = sorted(set(bingx_listing_symbols) | set(cex_market_listing_symbols))
     cex_elapsed=time.monotonic()-cex_started
@@ -2434,6 +2446,7 @@ def main() -> None:
     else:print("no new BingX listing/delisting notices or verified high-net opportunities")
     stage_timings["alert_delivery_seconds"]=round(time.monotonic()-alert_started,3)
     diag["cex_cex_candidates"]=len(cex_routes); diag["cex_cex_confirmed"]=len(cex_confirmed)
+    diag["triangular_ticker_leads"]=len(triangle_leads)
     diag["bingx_announcement_alerts"]=len(bingx_announcement_alerts)
     diag["bingx_listing_priority_symbols"]=len(bingx_listing_symbols)
     diag["low_liquidity_pools_seen"]=sum(1 for rows in found.values() for pool in rows.values() if num(pool.get("liq"))<10000)
