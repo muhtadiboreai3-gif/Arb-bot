@@ -136,11 +136,11 @@ jobs:
           GAS_ETHEREUM_MULT: ${{ vars.GAS_ETHEREUM_MULT }}
           MIN_NET_PCT: "0"
           MAX_SPREAD_PCT: ${{ vars.MAX_SPREAD_PCT }}
-          MIN_LIQUIDITY_USD: "0"
-          MIN_DEX_VOLUME_24H: "0"
+          MIN_LIQUIDITY_USD: "25000"
+          MIN_DEX_VOLUME_24H: "50000"
           MIN_CEX_VOLUME_24H: "0"
-          MIN_TXNS_24H: "0"
-          MIN_AGE_HOURS: "0"
+          MIN_TXNS_24H: "100"
+          MIN_AGE_HOURS: "24"
           BLOCKLIST: ${{ vars.BLOCKLIST }}
           MEME_MODE: "0"
           MEME_MIN_LIQ_USD: "0"
@@ -150,7 +150,7 @@ jobs:
           MEME_MIN_TXNS: "0"
           MEME_EXTRA_SLIPPAGE_PCT: "2"
           WALLET_CONFIRM: "1"
-          REQUIRE_CONFIRMED_NETWORK: "0"
+          REQUIRE_CONFIRMED_NETWORK: "1"
           UNKNOWN_CEX_WITHDRAW_FEE_USD: "1.0"
           WALLET_MAX_CHECKS: ${{ vars.WALLET_MAX_CHECKS }}
           MAX_SYMBOLS: "0"
