@@ -50,7 +50,7 @@ function render(){
   route.append(side('شراء',x.buy,x.buyPrice,'buy'),side('بيع',x.sell,x.sellPrice,'sell'));
   a.append(top,route,el('div','المسار: '+(x.kind||'—')+' | الشبكة: '+(x.chain||'—')+' | '+when(x.time),'meta'));
   if(x.liquidity!=null)a.append(el('div','سيولة $'+Math.round(x.liquidity)+' | حجم 24 ساعة $'+Math.round(x.volume||0),'meta'));
-  if(x.risky||x.networkChecked===false||x.networkMatch===false)a.append(el('div','تنبيه: توجد مخاطر أو أن توافق الشبكة/الإيداع والسحب غير مؤكد.','meta'));
+  if(x.risky||x.networkChecked===false||x.networkMatch===false||(x.kind==='cex-dex'&&!x.depositWithdrawChecked))a.append(el('div','تنبيه: توجد مخاطر أو أن توافق الشبكة/الإيداع والسحب غير مؤكد.','meta'));
   if(x.contract)a.append(el('div',x.contract,'meta addr'));
   if(typeof x.url==='string'&&x.url.startsWith('https://')){const l=el('a','عرض المجمع');l.href=x.url;l.target='_blank';l.rel='noopener noreferrer';a.append(l)}
   list.append(a);
