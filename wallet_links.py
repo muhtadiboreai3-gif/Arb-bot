@@ -43,10 +43,10 @@ def bitget_wallet_pancakeswap_url(chain: str, pool: object, direction: str, chai
         "chain": pancake_chain,
         "inputCurrency": input_currency,
         "outputCurrency": output_currency,
+        "_needChain": bitget_chain,
     })
     # Android officially supports the HTTPS universal link.
     return "https://bkcode.vip?" + urlencode({
         "action": "dapp",
         "url": dapp_url,
-        "_needChain": "bnb" if bitget_chain == "bnb" else "eth",
     })
