@@ -12,9 +12,11 @@ on:
 permissions:
   contents: read
 
+# Keep long scans alive: the DEX scan budget is 11 minutes while cron fires every 5 minutes.
+# Never cancel an active scan just because the next scheduled run was queued.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   test:
