@@ -67,6 +67,7 @@ jobs:
           COINGECKO_API_KEY: ${{ secrets.COINGECKO_API_KEY }}
           KYBER_API_KEY: ${{ secrets.KYBER_API_KEY }}
           JUPITER_API_KEY: ${{ secrets.JUPITER_API_KEY }}
+          OPENOCEAN_ENABLED: "0"
           BIRDEYE_API_KEY: ${{ secrets.BIRDEYE_API_KEY }}
           ARBITRAGESCANNER_API_KEY: ${{ secrets.ARBITRAGESCANNER_API_KEY }}
           GENESIS_API_KEY: ${{ secrets.GENESIS_API_KEY }}
