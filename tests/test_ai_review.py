@@ -72,6 +72,30 @@ class AIReviewTests(unittest.TestCase):
         self.assertIn("لا يؤكد التنفيذ", result[0])
 
     @patch("ai_review.requests.post")
+    def test_agent_specific_api_config_overrides_shared_provider(self, post):
+        post.return_value = FakeResponse({
+            "choices": [{"message": {"content": json.dumps({
+                "reviews": [{"index": 0, "note": "تمت مراجعة بيانات الأمان."}]
+            }, ensure_ascii=False)}}]
+        })
+        with patch.dict(os.environ, {
+            "OPENROUTER_API_KEY": "",
+            "AI_SECURITY_API_KEY": "security-key",
+            "AI_SECURITY_API_URL": "https://security.example/v1/chat/completions",
+            "AI_SECURITY_MODEL": "security-model",
+            "AI_REVIEW_ENABLED": "1",
+            "AI_MULTI_AGENT_ENABLED": "1",
+        }):
+            result = ai_review.review_alerts_multi_agent(["تنبيه"])
+        security_call = next(
+            call for call in post.call_args_list
+            if call.kwargs["headers"]["Authorization"] == "Bearer security-key"
+        )
+        self.assertEqual(security_call.args[0], "https://security.example/v1/chat/completions")
+        self.assertEqual(security_call.kwargs["json"]["model"], "security-model")
+        self.assertIn("تنبيه", result[0])
+
+    @patch("ai_review.requests.post")
     def test_multi_agent_partial_failure_keeps_alert_and_successful_notes(self, post):
         def response_for_agent(*args, **kwargs):
             prompt = kwargs["json"]["messages"][0]["content"]
