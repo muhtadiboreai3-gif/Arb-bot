@@ -2514,6 +2514,38 @@ def coincarp_dex_universe(
     return eligible, watch_only
 
 
+def write_websocket_watchlist(books: dict) -> int:
+    """Publish a small, volume-ranked USDT spot watchlist for the WS sidecar."""
+    ranked: dict[str, float] = {}
+    for markets in (books or {}).values():
+        if not isinstance(markets, dict):
+            continue
+        for row in markets.values():
+            if not isinstance(row, (tuple, list)) or len(row) < 5:
+                continue
+            pair = str(row[4] or "").upper().strip()
+            if not pair.endswith("/USDT") or pair.count("/") != 1:
+                continue
+            base = pair.split("/", 1)[0]
+            if base in {"USDT", "USDC", "BUSD", "DAI", "FDUSD", "TUSD"}:
+                continue
+            volume = num(row[2])
+            if volume > ranked.get(pair, 0.0):
+                ranked[pair] = volume
+    limit = max(1, min(100, int(envf("WS_MAX_SYMBOLS", 40))))
+    chosen = sorted(ranked, key=lambda pair: ranked[pair], reverse=True)[:limit]
+    path = Path(env("ARB_WS_SYMBOLS_FILE", "state/ws_symbols.txt"))
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        tmp.write_text("\\n".join(chosen) + ("\\n" if chosen else ""), encoding="utf-8")
+        tmp.replace(path)
+    except OSError as exc:
+        print(f"websocket_watchlist_write_failed: {type(exc).__name__}", file=sys.stderr)
+        return 0
+    return len(chosen)
+
+
 def main() -> None:
     global BINGX_NETWORKS, COINCARP_ADDR
     if ccxt is None: print("ccxt missing: pip install ccxt",file=sys.stderr); sys.exit(1)
@@ -2526,6 +2558,8 @@ def main() -> None:
     bingx_listing_symbols = sorted(set(bingx_listing_symbols) | set(official_listing_symbols))
     cex_started=time.monotonic()
     books,exchanges,currencies=fetch_exchange_batch(EXCHANGES)
+    ws_watchlist_count = write_websocket_watchlist(books)
+    print(f"websocket_watchlist_symbols: {ws_watchlist_count}", flush=True)
     triangle_leads = triangular_ticker_leads(
         books, QUOTES, FEES, TRIANGULAR_MIN_NET_PCT, TRIANGULAR_MAX_LEADS
     ) if TRIANGULAR_ENABLED else []
