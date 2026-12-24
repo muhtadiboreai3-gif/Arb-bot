@@ -18,6 +18,7 @@ from urllib.parse import urljoin, urlparse
 import requests
 from requests.adapters import HTTPAdapter
 from lbank_v3 import LBankV3
+from external_source_utils import parse_genesis_rows
 try:
     import ccxt
 except ImportError:
@@ -152,6 +153,10 @@ BIRDEYE_KEY = env("BIRDEYE_API_KEY", "").strip()
 ARBITRAGESCANNER_KEY = env("ARBITRAGESCANNER_API_KEY", "").strip()
 ARBITRAGESCANNER_BASE = "https://b2b.api.arbitragescanner.io/api/screener-v3/v1"
 ARBITRAGESCANNER_CACHE_TTL = max(60, envf("ARBITRAGESCANNER_CACHE_TTL_SECONDS", 900))
+GENESIS_API_KEY = env("GENESIS_API_KEY", "").strip()
+GENESIS_API_BASE = env("GENESIS_API_BASE", "https://api.genesisarbitrage.com/v1").rstrip("/")
+GENESIS_CACHE_TTL = max(60, envf("GENESIS_CACHE_TTL_SECONDS", 300))
+GENESIS_DEX_ENABLED = env("GENESIS_DEX_ENABLED", "1") == "1"
 STATE_FILE = Path(env("STATE_FILE", "state.json"))
 TG_TOKEN, TG_CHAT = os.getenv("TELEGRAM_TOKEN", "").strip(), os.getenv("TELEGRAM_CHAT_ID", "").strip()
 BINGX_KEY, BINGX_SECRET = os.getenv("BINGX_API_KEY", "").strip(), os.getenv("BINGX_API_SECRET", "").strip()
@@ -175,6 +180,7 @@ LIMITER_DEX_DISCOVERY = Limiter(.8)
 LIMITER_GECKOTERMINAL = Limiter(6.1)
 LIMITER_BIRDEYE = Limiter(1.05)
 LIMITER_ARBITRAGESCANNER = Limiter(1.05)
+LIMITER_GENESIS = Limiter(1.0)
 LIMITER_COINCARP = Limiter(1.0)
 
 CEX_DIAGNOSTICS: dict[str, dict] = {}
@@ -1567,6 +1573,56 @@ def load_geckoterminal_discovery(state: dict) -> set[str]:
     return symbols
 
 
+# -------------------- Optional Genesis Arbitrage API --------------------
+def load_genesis_discovery(state: dict) -> set[str]:
+    """Import Genesis CEX/DEX candidates as watch-only symbols; internal checks remain mandatory."""
+    if not GENESIS_API_KEY:
+        return set()
+    cache = state.get("genesis_discovery")
+    if not isinstance(cache, dict):
+        cache = {}
+    now = time.time()
+    if now - num(cache.get("fetched_at")) < GENESIS_CACHE_TTL:
+        return {_coincarp_symbol(value) for value in cache.get("symbols", []) if _coincarp_symbol(value)}
+    symbols: set[str] = set()
+    saved_rows: list[dict] = []
+    rejected_gate = 0
+    endpoints = ["/arbitrage/spot-spot"]
+    if GENESIS_DEX_ENABLED:
+        endpoints.append("/arbitrage/dex-spot")
+    for endpoint in endpoints:
+        try:
+            LIMITER_GENESIS.wait()
+            response = requests.get(
+                f"{GENESIS_API_BASE}{endpoint}",
+                headers={"X-API-Key": GENESIS_API_KEY, "Accept": "application/json",
+                         "Accept-Encoding": "gzip", "User-Agent": "arb-alert/5.0"},
+                timeout=20,
+            )
+            if response.status_code == 403:
+                print(f"Genesis API {endpoint}: plan does not include this dataset (403)", file=sys.stderr)
+                continue
+            if response.status_code in (429, 503):
+                print(f"Genesis API {endpoint}: rate/service limit HTTP {response.status_code}", file=sys.stderr)
+                continue
+            response.raise_for_status()
+            found, rows, rejected = parse_genesis_rows(response.json())
+            symbols.update(_coincarp_symbol(value) for value in found if _coincarp_symbol(value))
+            saved_rows.extend(rows[:100])
+            rejected_gate += rejected
+        except Exception as exc:
+            print(f"Genesis API {endpoint} unavailable ({type(exc).__name__})", file=sys.stderr)
+    state["genesis_discovery"] = {
+        "fetched_at": now, "symbols": sorted(symbols),
+        "signals": saved_rows[:200], "gate_rows_rejected": rejected_gate,
+    }
+    print("Genesis API:", json.dumps({
+        "configured": True, "symbols": len(symbols), "rows": len(saved_rows),
+        "gate_rows_rejected": rejected_gate, "endpoints": endpoints,
+    }, sort_keys=True), flush=True)
+    return symbols
+
+
 # -------------------- Optional ArbitrageScanner opportunity API --------------------
 def load_arbitragescanner_discovery(state: dict) -> set[str]:
     """Import paid screener candidates as watch-only symbols; never trust them as trade proof."""
@@ -2135,6 +2191,7 @@ def main() -> None:
     geckoterminal_symbols = load_geckoterminal_discovery(state)
     birdeye_symbols = load_birdeye_discovery(state)
     arbitragescanner_symbols = load_arbitragescanner_discovery(state)
+    genesis_symbols = load_genesis_discovery(state)
     identity_elapsed=time.monotonic()-identity_started
     # CoinCarp and DexScreener feeds discover assets before CEX listing too.
     # Neither feed creates an executable route without an active CEX market
@@ -2142,7 +2199,7 @@ def main() -> None:
     # before they have a CEX market. These symbols never become executable
     # routes by themselves; the route loop below still iterates active CEX
     # markets and requires exact CoinGecko contract identity.
-    all_discovery_symbols = coincarp_symbols | dexscreener_symbols | geckoterminal_symbols | birdeye_symbols | arbitragescanner_symbols
+    all_discovery_symbols = coincarp_symbols | dexscreener_symbols | geckoterminal_symbols | birdeye_symbols | arbitragescanner_symbols | genesis_symbols
     dex_symbols, coincarp_watch_symbols = coincarp_dex_universe(
         cex_symbols, all_discovery_symbols, bingx_listing_symbols
     )
@@ -2156,6 +2213,7 @@ def main() -> None:
         f"GeckoTerminal discovery symbols={len(geckoterminal_symbols)}; "
         f"Birdeye discovery symbols={len(birdeye_symbols)}; "
         f"ArbitrageScanner API symbols={len(arbitragescanner_symbols)}; "
+        f"Genesis API symbols={len(genesis_symbols)}; "
         f"combined watch-only symbols={len(coincarp_watch_symbols)}; "
         f"DEX identity-eligible symbols={len(dex_symbols)}/{total_dex_symbols}; "
         f"CoinGecko ready={CG_READY}",
