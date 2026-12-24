@@ -706,6 +706,26 @@ class LiquidityVolumeTests(unittest.TestCase):
         self.assertEqual(pools["solana"]["txn"], 0)
 
 
+class HtxOrderbookDepthTests(unittest.TestCase):
+    def test_htx_depth_uses_supported_limit_at_or_above_requested(self):
+        htx = mock.Mock(id="htx")
+        self.assertEqual(bot.exchange_orderbook_limit(htx, 100), 150)
+        self.assertEqual(bot.exchange_orderbook_limit(htx, 20), 20)
+        self.assertEqual(bot.exchange_orderbook_limit(htx, 7), 10)
+        self.assertEqual(bot.exchange_orderbook_limit(htx, 200), 150)
+
+    def test_other_exchanges_keep_configured_depth(self):
+        exchange = mock.Mock(id="okx")
+        self.assertEqual(bot.exchange_orderbook_limit(exchange, 100), 100)
+
+    def test_htx_orderbook_fetch_uses_supported_limit(self):
+        exchange = mock.Mock(id="htx", has={"fetchOrderBook": True})
+        exchange.fetch_order_book.return_value = {"bids": [[1, 20]], "asks": [[1.1, 20]]}
+        with mock.patch.multiple(bot, TRADE_SIZE=10, ORDERBOOK_DEPTH=100):
+            self.assertEqual(bot.orderbook_prices(exchange, "ABC/USDT"), (1, 1.1))
+        self.assertEqual(exchange.fetch_order_book.call_args.kwargs["limit"], 150)
+
+
 class OrderbookFailureDiagnosticTests(unittest.TestCase):
     def test_provider_error_detail_is_logged_once_per_exchange(self):
         class BadRequest(Exception):
