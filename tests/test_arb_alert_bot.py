@@ -544,6 +544,39 @@ class NetworkSafetyTests(unittest.TestCase):
         )
         self.assertIsNone(result)
 
+    def test_solana_deposit_and_withdraw_are_confirmed_only_with_matching_mint_and_open_flag(self):
+        mint = "So11111111111111111111111111111111111111112"
+        currency_data = {
+            "ABC": {"networks": [{
+                "network": "SOL",
+                "contractAddress": mint,
+                "withdrawEnable": True,
+                "depositEnable": False,
+                "withdrawFee": "0.01",
+                "feeCurrency": "ABC",
+            }]}
+        }
+        with mock.patch.object(bot, "REQUIRE_CONFIRMED_NETWORK", True):
+            withdrawal = bot.verify_network(
+                "testcex", currency_data, "ABC", "solana", "cex2dex", mint, 2.0
+            )
+            deposit = bot.verify_network(
+                "testcex", currency_data, "ABC", "solana", "dex2cex", mint, 2.0
+            )
+        self.assertTrue(withdrawal["network_confirmed"])
+        self.assertAlmostEqual(withdrawal["fee_usd"], 0.02)
+        self.assertIsNone(deposit)
+
+    def test_solana_network_with_unknown_flags_is_not_confirmed(self):
+        mint = "So11111111111111111111111111111111111111112"
+        currency_data = {"ABC": {"networks": [{
+            "network": "Solana", "contractAddress": mint,
+        }]}}
+        with mock.patch.object(bot, "REQUIRE_CONFIRMED_NETWORK", True):
+            self.assertIsNone(bot.verify_network(
+                "testcex", currency_data, "ABC", "solana", "cex2dex", mint, 2.0
+            ))
+
     def test_coin_gecko_contract_identity_remains_required(self):
         with mock.patch.object(bot, "CG_READY", True), mock.patch.object(
             bot, "CG_INDEX", {("bsc", self.expected): [("abc-token", "ABC", "ABC Token")]}
