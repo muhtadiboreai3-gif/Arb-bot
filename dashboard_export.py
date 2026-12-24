@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import arb_run  # applies the repository's existing read-only patches
+from wallet_links import bitget_wallet_pancakeswap_url, is_pancakeswap_pool
 
 m = arb_run.m
 OUT = Path("docs/data.json")
@@ -47,6 +48,9 @@ def format_alert(row: tuple) -> str:
         "volume": m.num(pool.get("vol")),
         "contract": str(pool.get("addr") or ""),
         "url": str(pool.get("url") or ""),
+        "dexSource": str(pool.get("dex") or ""),
+        "pancakeSwap": is_pancakeswap_pool(pool),
+        "bitgetWalletUrl": bitget_wallet_pancakeswap_url(chain, pool, direction, cfg),
         "risky": bool(risky),
         "networkMatch": bool(network.get("match")),
         "networkChecked": bool(network),
