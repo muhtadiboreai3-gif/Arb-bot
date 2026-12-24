@@ -220,6 +220,23 @@ class DexQueryDiagnosticsTests(unittest.TestCase):
         self.assertEqual(metrics["dex_queries_deferred"], 3)
         self.assertEqual(state["scan_cursor"], "OLD")
 
+    def test_budget_deferred_symbols_resume_after_last_started_symbol_next_cycle(self):
+        todo = ["ALPHA", "BETA", "GAMMA"]
+        found = {symbol: {} for symbol in todo}
+        state = {"nodex": {}, "scan_cursor": "OLD"}
+        # One worker makes the budget boundary deterministic: ALPHA starts,
+        # then the budget expires before BETA and GAMMA can start.
+        with mock.patch.multiple(bot, BUDGET_MIN=1, THREADS=1, DIAG_EVERY_MIN=0), \
+             mock.patch.object(bot.time, "monotonic", side_effect=[0.0, 0.0, 61.0, 61.0, 62.0]), \
+             mock.patch.object(bot, "dex_pools", return_value={}):
+            metrics = bot.scan_dex_queries(todo, found, state, 100.0)
+
+        self.assertEqual(metrics["dex_results_processed"], 1)
+        self.assertEqual(metrics["dex_queries_deferred"], 2)
+        self.assertEqual(state["scan_cursor"], "ALPHA")
+        next_cycle = bot._rotate(todo, state["scan_cursor"])
+        self.assertEqual(next_cycle[:2], ["BETA", "GAMMA"])
+
 
 class CoinCarpTests(unittest.TestCase):
     def test_page_count_reads_last_coin_meme_pagination_link(self):
