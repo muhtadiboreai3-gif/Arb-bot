@@ -92,7 +92,10 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git pull --rebase origin "$GITHUB_REF_NAME"
+          # Rebase before staging generated state files; otherwise pull --rebase
+          # can fail when the scanner has modified or created local state files.
+          git fetch origin "$GITHUB_REF_NAME"
+          git rebase "origin/$GITHUB_REF_NAME"
           for file in paper_trades.csv tokens_cache.json alerts_state.json bingx_listings_state.json report.txt; do
             if [ -f "$file" ]; then git add "$file"; fi
           done
