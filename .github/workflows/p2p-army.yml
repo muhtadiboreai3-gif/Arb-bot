@@ -51,7 +51,7 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           P2P_ARMY_FIATS: ${{ vars.P2P_ARMY_FIATS || 'EGP' }}
           P2P_ARMY_ASSETS: ${{ vars.P2P_ARMY_ASSETS || 'USDT' }}
-          P2P_ARMY_MARKETS: ${{ vars.P2P_ARMY_MARKETS || 'binance,bybit,okx,bitget,bingx,kucoin,mexc' }}
+          P2P_ARMY_MARKETS: ${{ vars.P2P_ARMY_MARKETS || 'binance,bybit,okx,bitget,bingx,kucoin,mexc,huobi' }}
           P2P_ARMY_MIN_GROSS_SPREAD_PCT: ${{ vars.P2P_ARMY_MIN_GROSS_SPREAD_PCT || '0.5' }}
         run: |
           test -n "$P2P_ARMY_API_KEY" || { echo "P2P_ARMY_API_KEY secret is not configured; observer will skip."; exit 0; }
