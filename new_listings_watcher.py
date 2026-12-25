@@ -154,11 +154,18 @@ def dex_pairs_for_symbol(symbol: str, contract: str | None) -> list[dict]:
             volume24 = float((pair.get("volume") or {}).get("h24") or 0)
         except (TypeError, ValueError):
             volume24 = 0.0
+        matched_address = base_address if (not contract or base_address.lower() == contract.lower()) else quote_address
+        matched_price = pair.get("priceUsd")
+        if contract and quote_address.lower() == contract.lower():
+            try:
+                native_price = float(pair.get("priceNative") or 0)
+                matched_price = (float(pair.get("priceUsd") or 0) / native_price) if native_price > 0 else None
+            except (TypeError, ValueError):
+                matched_price = None
         matched.append({"dex": str(pair.get("dexId") or "DEX"), "chain": chain,
-                        "chain_name": CHAIN_NAMES[chain], "price": str(pair.get("priceUsd") or "غير متاح"),
+                        "chain_name": CHAIN_NAMES[chain], "price": str(matched_price or "غير متاح"),
                         "liquidity": liquidity, "volume24": volume24,
-                        "address": base_address if (not contract or base_address.lower() == contract.lower()) else quote_address,
-                        "url": str(pair.get("url") or "")})
+                        "address": matched_address, "url": str(pair.get("url") or "")})
     matched.sort(key=lambda p: (p["dex"].lower() not in {"pancakeswap", "pancake"}, -p["liquidity"]))
     return matched[:8]
 
