@@ -20,6 +20,7 @@ MAX_PLAUSIBLE_NET_USD = float(os.getenv("MAX_PLAUSIBLE_NET_USD",str(agent.SIZE_U
 ALERT_COOLDOWN_SEC = int(os.getenv("ALERT_COOLDOWN_SEC","14400"))
 ALERT_CHANGE_PCT = float(os.getenv("ALERT_CHANGE_PCT","0.25"))
 MIN_CEX_ARB_PCT = max(0.0, float(os.getenv("MIN_CEX_ARB_PCT", "1.0")))
+MAX_PLAUSIBLE_CEX_NET_PCT = max(MIN_CEX_ARB_PCT, float(os.getenv("MAX_PLAUSIBLE_CEX_NET_PCT", "10.0")))
 MIN_CEX_QUOTE_VOL = max(0.0, float(os.getenv("MIN_CEX_QUOTE_VOL", "0")))
 CEX_CEX_SIZE_USD = max(1.0, float(os.getenv("CEX_CEX_SIZE_USD", str(agent.SIZE_USD))))
 CEX_CEX_MAX_PAIRS = max(1, int(os.getenv("CEX_CEX_MAX_PAIRS", "100")))
@@ -178,43 +179,79 @@ def candidates(tokens,cex_prices,dex):
         if gap>=MIN_GAP: found.append((gap,cex,symbol,chain,address))
     return sorted(found,key=lambda row:(row[0],row[1],row[2],row[3],row[4].lower()),reverse=True)
 
+def normalize_asset_symbol(value):
+    """Normalize a market/base symbol so the same coin is grouped across route types."""
+    base = str(value or "").strip().upper()
+    if "/" in base:
+        base = base.split("/", 1)[0]
+    if ":" in base:
+        base = base.split(":", 1)[0]
+    return re.sub(r"[^A-Z0-9._-]", "", base)
+
+
 def asset_alert_key(symbol):
-    """One cooldown identity per asset, shared by DEX/CEX and CEX/CEX routes."""
-    base = str(symbol or "").split("/")[0].strip().upper()
+    """One cooldown identity per reported asset, shared by all Spot route types."""
+    base = normalize_asset_symbol(symbol)
     return f"ASSET|{base}" if base else ""
 
 
 def select_best_routes_per_asset(dex_rows, cex_rows):
-    """Return one globally most profitable confirmed Spot route per base asset."""
-    best_dex={}
-    best_cex={}
-    suppressed=dust=0
-    for row in sorted(dex_rows,key=lambda item:-float(item[5])):
-        asset=str(row[3]).strip().upper()
-        if float(row[5]) < MIN_REPORT_NET_USD:
+    """Choose exactly one highest-net-USD confirmed Spot route per normalized symbol."""
+    best_dex = {}
+    best_cex = {}
+    suppressed = dust = 0
+
+    for row in dex_rows:
+        try:
+            asset = normalize_asset_symbol(row[3])
+            net_usd = float(row[5])
+        except (IndexError, TypeError, ValueError, OverflowError):
+            suppressed += 1
+            continue
+        if not asset:
+            suppressed += 1
+            continue
+        if net_usd < MIN_REPORT_NET_USD:
             dust += 1
             continue
-        if not asset or asset in best_dex:
-            suppressed += 1
-            continue
-        best_dex[asset]=row
-    for row in sorted(cex_rows,key=lambda item:float(item.get("net_usd",0)),reverse=True):
-        asset=str(row.get("symbol","")).split("/")[0].strip().upper()
-        if asset and asset not in best_cex:
-            best_cex[asset]=row
-        elif asset:
+        previous = best_dex.get(asset)
+        if previous is None or net_usd > float(previous[5]):
+            if previous is not None:
+                suppressed += 1
+            best_dex[asset] = row
+        else:
             suppressed += 1
 
-    dex_winners=[]
-    cex_winners=[]
-    for asset in set(best_dex) | set(best_cex):
-        dex_row=best_dex.get(asset)
-        cex_row=best_cex.get(asset)
+    for row in cex_rows:
+        asset = normalize_asset_symbol(row.get("symbol", ""))
+        if not asset:
+            suppressed += 1
+            continue
+        try:
+            net_usd = float(row.get("net_usd", 0))
+        except (TypeError, ValueError, OverflowError):
+            suppressed += 1
+            continue
+        previous = best_cex.get(asset)
+        if previous is None or net_usd > float(previous.get("net_usd", 0)):
+            if previous is not None:
+                suppressed += 1
+            best_cex[asset] = row
+        else:
+            suppressed += 1
+
+    dex_winners = []
+    cex_winners = []
+    for asset in sorted(set(best_dex) | set(best_cex)):
+        dex_row = best_dex.get(asset)
+        cex_row = best_cex.get(asset)
         if dex_row is not None and cex_row is not None:
-            if float(dex_row[5]) >= float(cex_row.get("net_usd",0)):
+            if float(dex_row[5]) >= float(cex_row.get("net_usd", 0)):
                 dex_winners.append(dex_row)
+                suppressed += 1
             else:
                 cex_winners.append(cex_row)
+                suppressed += 1
         elif dex_row is not None:
             dex_winners.append(dex_row)
         else:
@@ -353,7 +390,7 @@ def confirm_cex_cex(exchanges, prices):
                 confirmed.append({
                     **candidate, "net_usd": net_usd, "net_pct": net_pct,
                     "spent_usd": spent, "proceeds_usd": proceeds,
-                    "suspicious": net_pct > 25.0,
+                    "suspicious": (net_pct > MAX_PLAUSIBLE_CEX_NET_PCT or net_usd > MAX_PLAUSIBLE_NET_USD),
                 })
         except Exception as exc:
             print(f"CEX-CEX confirmation skipped {symbol} {buy_name}->{sell_name}: {type(exc).__name__}")
@@ -401,8 +438,8 @@ def format_cex_sections(confirmed, funding, sent, now_ts):
     seen_symbols = set()
     # confirmed is sorted by net profit: keep only the best route per Spot asset.
     for row in sorted(confirmed, key=lambda item: item.get("net_usd", 0), reverse=True):
-        base_symbol = str(row["symbol"]).split("/")[0].upper()
-        if base_symbol in seen_symbols:
+        base_symbol = normalize_asset_symbol(row.get("symbol", ""))
+        if not base_symbol or base_symbol in seen_symbols:
             suppressed += 1
             continue
         seen_symbols.add(base_symbol)
@@ -414,7 +451,7 @@ def format_cex_sections(confirmed, funding, sent, now_ts):
         (suspicious if row["suspicious"] else fresh).append(row)
     lines = [
         f"فرص CEX↔CEX بعد فحص العمق والرسوم: {len(fresh)} | مشبوهة: {len(suspicious)} | مكررة مكتومة: {suppressed}",
-        f"حجم المحاكاة: {CEX_CEX_SIZE_USD:.2f} USDT | حد الصافي: {MIN_CEX_ARB_PCT:.2f}% | حد حجم 24س: {MIN_CEX_QUOTE_VOL:.0f} (صفر = بلا حد)",
+        f"حجم المحاكاة: {CEX_CEX_SIZE_USD:.2f} USDT | حد الصافي: {MIN_CEX_ARB_PCT:.2f}% | حد تصنيف الشبهة: {MAX_PLAUSIBLE_CEX_NET_PCT:.2f}% | حد حجم 24س: {MIN_CEX_QUOTE_VOL:.0f} (صفر = بلا حد)",
     ]
     if fresh:
         lines.append("فرص CEX↔CEX PAPER جديدة:")
