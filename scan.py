@@ -341,14 +341,19 @@ def fetch_funding_snapshot(limit=5):
 def format_cex_sections(confirmed, funding, sent, now_ts):
     fresh, suspicious, pending = [], [], {}
     suppressed = 0
-    for row in confirmed:
-        key = f"CEX|{row['symbol']}|{row['buy_ex']}->{row['sell_ex']}"
+    seen_symbols = set()
+    # confirmed is sorted by net profit: keep only the best route per Spot asset.
+    for row in sorted(confirmed, key=lambda item: item.get("net_usd", 0), reverse=True):
+        base_symbol = str(row["symbol"]).split("/")[0].upper()
+        if base_symbol in seen_symbols:
+            suppressed += 1
+            continue
+        seen_symbols.add(base_symbol)
+        key = f"CEX|{base_symbol}"
         if not should_notify(key, row["net_usd"], sent, now_ts):
             suppressed += 1
             continue
-        if key in pending:
-            continue
-        pending[key] = {"ts": now_ts, "net": row["net_usd"], "symbol": row["symbol"]}
+        pending[key] = {"ts": now_ts, "net": row["net_usd"], "symbol": base_symbol}
         (suspicious if row["suspicious"] else fresh).append(row)
     lines = [
         f"فرص CEX↔CEX بعد فحص العمق والرسوم: {len(fresh)} | مشبوهة: {len(suspicious)} | مكررة مكتومة: {suppressed}",
@@ -461,17 +466,30 @@ def main():
     # Persist progress, but do not mark alert cooldowns before Telegram confirms delivery.
     save_state(state); _append_rows(rows)
     fresh=[]; suspicious=[]; pending={}; suppressed=dust=0
+    seen_dex_symbols = set()
     for row in sorted(rows,key=lambda r:-r[5]):
         _,cex,chain,symbol,side,net_usd,address=row
         if net_usd<MIN_REPORT_NET_USD: dust+=1; continue
-        alert_key=f"{cex}|{chain}|{address}|{side}"
+        # One DEX/CEX opportunity per asset, regardless of chain, venue or direction.
+        asset = str(symbol).upper()
+        if asset in seen_dex_symbols:
+            suppressed += 1
+            continue
+        seen_dex_symbols.add(asset)
+        alert_key=f"DEX|{asset}"
         if not should_notify(alert_key,net_usd,sent,now_ts): suppressed+=1; continue
-        if alert_key in pending: continue
-        pending[alert_key]={"ts":now_ts,"net":net_usd,"symbol":symbol}
+        pending[alert_key]={"ts":now_ts,"net":net_usd,"symbol":asset}
         (suspicious if net_usd>MAX_PLAUSIBLE_NET_USD else fresh).append(row)
     message = _make_report(tokens, found, checked, failed, rows, issues, fresh, suspicious, suppressed, dust)
     cex_confirmed = confirm_cex_cex(exchanges, prices)
-    funding = fetch_funding_snapshot()
+    # Do not show an asset again in CEX↔CEX if it already appears in CEX↔DEX.
+    dex_reported = {str(row[3]).upper() for row in fresh + suspicious}
+    cex_confirmed = [
+        row for row in cex_confirmed
+        if str(row.get("symbol", "")).split("/")[0].upper() not in dex_reported
+    ]
+    # Derivatives/Funding are disabled: this scanner reports Spot opportunities only.
+    funding = []
     cex_section, cex_pending = format_cex_sections(cex_confirmed, funding, sent, now_ts)
     message += "\n\n" + cex_section
     pending.update(cex_pending)
