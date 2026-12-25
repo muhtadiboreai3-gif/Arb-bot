@@ -186,6 +186,16 @@ jobs:
             exit 0
           fi
           git commit -m "Update dashboard data [skip ci]"
-          git fetch origin main
-          git rebase origin/main
-          git push origin HEAD:main
+          # The PAPER scanner may push a different state file at the same time.
+          # Retry a non-fast-forward race after rebasing the already-committed output.
+          for attempt in 1 2 3; do
+            git fetch origin main
+            git rebase origin/main
+            if git push origin HEAD:main; then
+              exit 0
+            fi
+            echo "Concurrent push detected; retrying ($attempt/3)."
+            sleep $((attempt * 2))
+          done
+          echo "Could not publish dashboard data after 3 attempts."
+          exit 1
