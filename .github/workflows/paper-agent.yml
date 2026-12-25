@@ -92,16 +92,15 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          # Rebase before staging generated state files; otherwise pull --rebase
-          # can fail when the scanner has modified or created local state files.
-          git fetch origin "$GITHUB_REF_NAME"
-          git rebase "origin/$GITHUB_REF_NAME"
+          # Stage and commit scanner outputs first; only then rebase with a clean tree.
           for file in paper_trades.csv tokens_cache.json alerts_state.json bingx_listings_state.json report.txt; do
             if [ -f "$file" ]; then git add "$file"; fi
           done
           if git diff --cached --quiet; then
             echo "No PAPER data changes to commit."
-          else
-            git commit -m "Update PAPER scanner data"
-            git push origin "HEAD:$GITHUB_REF_NAME"
+            exit 0
           fi
+          git commit -m "Update PAPER scanner data"
+          git fetch origin "$GITHUB_REF_NAME"
+          git rebase "origin/$GITHUB_REF_NAME"
+          git push origin "HEAD:$GITHUB_REF_NAME"
