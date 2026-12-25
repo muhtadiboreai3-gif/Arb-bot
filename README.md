@@ -226,3 +226,14 @@ The specialist review is integrated into the Telegram alert formatter in `arb_ru
 - A deterministic risk evidence summary combines the existing GoPlus, Honeypot.is and TokenSniffer parser results. Missing providers, incomplete simulations, and unreported owner controls remain unknown; the summary is evidence coverage, not a safety certification.
 - Automatic changes to profit thresholds or risk weights are intentionally disabled. Historical samples must be sufficiently numerous and validated out-of-sample before changing production acceptance rules.
 - WebSocket depth is now consumed by the executable-size VWAP path when a fresh, sufficiently deep snapshot exists: Binance partial depth-20, OKX books5, and Bybit orderbook.50. Missing, stale, crossed, or insufficient-depth snapshots fall back to REST/CCXT; the scanner never treats a partial book as a full fill. A dynamic watchlist ranks USDT spot markets by observed CEX volume and caps subscriptions (default 40). Coverage is limited to that watchlist and provider stream limits, not every listed market.
+
+
+## P2P.Army observer (separate from Spot CEX/DEX)
+
+- Optional read-only P2P cross-market observer using the documented P2P.Army API `POST /get_p2p_order_book`.
+- Uses only derived spread summaries; it does not store or redistribute raw row-level ads. Credit/source link is included in Telegram alerts, consistent with the provider's published terms.
+- Compares the cheapest SELL ad (buy asset) with the highest BUY ad (sell asset) across different P2P markets. It reports a gross spread only; it does not call this a confirmed Spot CEX/DEX arbitrage opportunity.
+- Configure GitHub Actions Secret `P2P_ARMY_API_KEY`. Optional repository Variables: `P2P_ARMY_FIATS` (default `EGP`), `P2P_ARMY_ASSETS` (default `USDT`), `P2P_ARMY_MARKETS` (default `binance,bybit,okx,bitget,bingx,kucoin,mexc`), and `P2P_ARMY_MIN_GROSS_SPREAD_PCT` (default `0.5`).
+- Workflow `p2p-army-observer` runs every 10 minutes and can also be started manually. It has its own alert cooldown and never places orders, signs, transfers, or accesses wallets.
+- P2P prices are not directly comparable with Spot order books: payment methods, advertiser limits, completion rate, account eligibility, fees, settlement delays and counterparty risk remain unverified. Treat every alert as a lead for manual review.
+- API docs: https://p2p.army/en/p2p-api/docs. P2P.Army requires an API key in the `X-APIKEY` header for data methods. Raw/row-level data may not be redistributed or resold; only derived aggregate indicators are used here.
