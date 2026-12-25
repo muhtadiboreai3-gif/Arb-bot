@@ -101,6 +101,16 @@ jobs:
             exit 0
           fi
           git commit -m "Update PAPER scanner data"
-          git fetch origin "$GITHUB_REF_NAME"
-          git rebase "origin/$GITHUB_REF_NAME"
-          git push origin "HEAD:$GITHUB_REF_NAME"
+          # The main arb-alert workflow may push docs/data.json concurrently.
+          # Retry a non-fast-forward race after rebasing the committed state files.
+          for attempt in 1 2 3; do
+            git fetch origin "$GITHUB_REF_NAME"
+            git rebase "origin/$GITHUB_REF_NAME"
+            if git push origin "HEAD:$GITHUB_REF_NAME"; then
+              exit 0
+            fi
+            echo "Concurrent push detected; retrying ($attempt/3)."
+            sleep $((attempt * 2))
+          done
+          echo "Could not publish PAPER state after 3 attempts."
+          exit 1
