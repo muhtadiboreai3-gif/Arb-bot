@@ -31,9 +31,194 @@
       "symbol": "4EVER"
     },
     "bingx|bsc|0x00000000bca93b25a6694ca3d2109d545988b13b|CEX->DEX": {
-      "ts": 1798219206.5396078,
-      "net": 0.1654,
+      "ts": 1798220301.6138432,
+      "net": 0.2112,
       "symbol": "TOWNS"
+    },
+    "kucoin|bsc|0x6ced5c6d3f913b48d59fa07abbfe9060c409087c|DEX->CEX": {
+      "ts": 1798220301.6138432,
+      "net": 116.7615,
+      "symbol": "ANTFUN"
+    },
+    "kucoin|base|0x9215e6362f76fc781df00d51293cc7179c6c99a4|DEX->CEX": {
+      "ts": 1798220301.6138432,
+      "net": 12.1078,
+      "symbol": "PLAI"
+    },
+    "kucoin|bsc|0xc71b5f631354be6853efe9c3ab6b9590f8302e81|CEX->DEX": {
+      "ts": 1798220301.6138432,
+      "net": 10.5378,
+      "symbol": "ZKJ"
+    },
+    "kucoin|bsc|0x84e9a6f9d240fdd33801f7135908bfa16866939a|CEX->DEX": {
+      "ts": 1798220301.6138432,
+      "net": 9.7826,
+      "symbol": "GMEE"
+    },
+    "bingx|bsc|0x84e9a6f9d240fdd33801f7135908bfa16866939a|CEX->DEX": {
+      "ts": 1798220301.6138432,
+      "net": 9.4669,
+      "symbol": "GMEE"
+    },
+    "kucoin|bsc|0x7e624fa0e1c4abfd309cc15719b7e2580887f570|DEX->CEX": {
+      "ts": 1798220301.6138432,
+      "net": 7.6241,
+      "symbol": "POLS"
+    },
+    "kucoin|bsc|0x20ee7b720f4e4c4ffcb00c4065cdae55271aecca|CEX->DEX": {
+      "ts": 1798220301.6138432,
+      "net": 1.1112,
+      "symbol": "NFT"
+    },
+    "kucoin|bsc|0xa325ad6d9c92b55a3fc5ad7e412b1518f96441c0|DEX->CEX": {
+      "ts": 1798220301.6138432,
+      "net": 1.0347,
+      "symbol": "ORAI"
+    },
+    "kraken|bsc|0x76a797a59ba2c17726896976b7b3747bfd1d220f|CEX->DEX": {
+      "ts": 1798220301.6138432,
+      "net": 0.5838,
+      "symbol": "TON"
+    },
+    "kucoin|bsc|0x61ec85ab89377db65762e234c946b5c25a56e99e|CEX->DEX": {
+      "ts": 1798220301.6138432,
+      "net": 0.5076,
+      "symbol": "HTX"
+    },
+    "kucoin|base|0x26f3901ac8a79c50fb0d8289c74f0d09adc42e29|DEX->CEX": {
+      "ts": 1798220301.6138432,
+      "net": 0.4397,
+      "symbol": "T"
+    },
+    "kucoin|base|0x5ca35ebc4f25b042d2cae75914c7e882e631fa9a|DEX->CEX": {
+      "ts": 1798220301.6138432,
+      "net": 0.4032,
+      "symbol": "NEIROCTO"
+    },
+    "kucoin|bsc|0x307bc76e3d59ed73886a9cf9360a9286f6281ba7|CEX->DEX": {
+      "ts": 1798220301.6138432,
+      "net": 0.2463,
+      "symbol": "LMWR"
+    },
+    "kucoin|bsc|0x00000000bca93b25a6694ca3d2109d545988b13b|CEX->DEX": {
+      "ts": 1798220301.6138432,
+      "net": 0.2421,
+      "symbol": "TOWNS"
+    },
+    "kucoin|bsc|0x5de3939b2f811a61d830e6f52d13b066881412ab|CEX->DEX": {
+      "ts": 1798220301.6138432,
+      "net": 0.1565,
+      "symbol": "XPR"
+    },
+    "kucoin|polygon|0x60ea918fc64360269da4efbda11d8fc6514617c6|CEX->DEX": {
+      "ts": 1798220301.6138432,
+      "net": 0.1528,
+      "symbol": "SUKU"
+    },
+    "kucoin|bsc|0x374c5fb7979d5fdbaad2d95409e235e5cbdfd43c|CEX->DEX": {
+      "ts": 1798220301.6138432,
+      "net": 0.126,
+      "symbol": "MLK"
+    },
+    "kucoin|bsc|0xb86abcb37c3a4b64f74f59301aff131a1becc787|CEX->DEX": {
+      "ts": 1798220301.6138432,
+      "net": 0.1163,
+      "symbol": "ZIL"
+    },
+    "kucoin|polygon|0x1d734a02ef1e1f5886e66b0673b71af5b53ffa94|CEX->DEX": {
+      "ts": 1798220301.6138432,
+      "net": 0.1053,
+      "symbol": "SD"
+    },
+    "CEX|PNUT/USDT|kucoin->okx": {
+      "ts": 1798220301.6138432,
+      "net": 1.6500025000000011,
+      "symbol": "PNUT/USDT"
+    },
+    "CEX|LAT/USDT|kucoin->okx": {
+      "ts": 1798220301.6138432,
+      "net": 1.21942531035641,
+      "symbol": "LAT/USDT"
+    },
+    "CEX|GOOGLON/USDT|kucoin->bingx": {
+      "ts": 1798220301.6138432,
+      "net": 0.8135644881269837,
+      "symbol": "GOOGLON/USDT"
+    },
+    "CEX|HEI/USDT|kucoin->bingx": {
+      "ts": 1798220301.6138432,
+      "net": 0.6807481604000012,
+      "symbol": "HEI/USDT"
+    },
+    "CEX|EVAA/USDT|kucoin->bingx": {
+      "ts": 1798220301.6138432,
+      "net": 0.6254336399474374,
+      "symbol": "EVAA/USDT"
+    },
+    "CEX|AAPLON/USDT|kucoin->bingx": {
+      "ts": 1798220301.6138432,
+      "net": 0.531889577083132,
+      "symbol": "AAPLON/USDT"
+    },
+    "CEX|DAG/USDT|bingx->kucoin": {
+      "ts": 1798220301.6138432,
+      "net": 0.3433135593220351,
+      "symbol": "DAG/USDT"
+    },
+    "CEX|ZIL/USDT|kucoin->bingx": {
+      "ts": 1798220301.6138432,
+      "net": 0.20205188679245456,
+      "symbol": "ZIL/USDT"
+    },
+    "CEX|ZIL/USDT|kucoin->okx": {
+      "ts": 1798220301.6138432,
+      "net": 0.17589622641509628,
+      "symbol": "ZIL/USDT"
+    },
+    "CEX|TEL/USDT|bingx->kucoin": {
+      "ts": 1798220301.6138432,
+      "net": 0.152324888226528,
+      "symbol": "TEL/USDT"
+    },
+    "CEX|USTC/USDT|kucoin->bingx": {
+      "ts": 1798220301.6138432,
+      "net": 0.11230034997561855,
+      "symbol": "USTC/USDT"
+    },
+    "CEX|SENT/USDT|kucoin->okx": {
+      "ts": 1798220301.6138432,
+      "net": 0.09348603351955465,
+      "symbol": "SENT/USDT"
+    },
+    "CEX|SENT/USDT|kucoin->bingx": {
+      "ts": 1798220301.6138432,
+      "net": 0.09231843575419152,
+      "symbol": "SENT/USDT"
+    },
+    "CEX|GTAI/USDT|kucoin->bingx": {
+      "ts": 1798220301.6138432,
+      "net": 0.07887240356083147,
+      "symbol": "GTAI/USDT"
+    },
+    "CEX|MANA/USDT|okx->kucoin": {
+      "ts": 1798220301.6138432,
+      "net": 0.06495008496176702,
+      "symbol": "MANA/USDT"
+    },
+    "CEX|JELLYJELLY/USDT|bingx->kucoin": {
+      "ts": 1798220301.6138432,
+      "net": 0.06350083752093916,
+      "symbol": "JELLYJELLY/USDT"
+    },
+    "CEX|MTV/USDT|kucoin->bingx": {
+      "ts": 1798220301.6138432,
+      "net": 0.06273841304349137,
+      "symbol": "MTV/USDT"
+    },
+    "CEX|XCH/USDT|kucoin->okx": {
+      "ts": 1798220301.6138432,
+      "net": 0.05700616921269219,
+      "symbol": "XCH/USDT"
     }
   },
   "cursor": 0
