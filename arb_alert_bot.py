@@ -2573,11 +2573,15 @@ def main() -> None:
     cex_elapsed=time.monotonic()-cex_started
     print("cex_diagnostics:",json.dumps(CEX_DIAGNOSTICS,ensure_ascii=False,sort_keys=True))
     if not books: print("no active CEX spot markets found",file=sys.stderr); sys.exit(1)
-    if REQUIRE_CONFIRMED_NETWORK:
-        BINGX_NETWORKS=bingx_networks() if "bingx" in books else {}
-    else:
-        BINGX_NETWORKS={}
-        print(f"CEX deposit/withdraw availability not checked; unknown withdrawal fee estimate=${UNKNOWN_CEX_WITHDRAW_FEE_USD:.2f} USDT")
+    # Always load available BingX network metadata so a known contract mismatch
+    # is still rejected even when unknown deposit/withdraw flags are allowed.
+    BINGX_NETWORKS=bingx_networks() if "bingx" in books else {}
+    if not REQUIRE_CONFIRMED_NETWORK:
+        print(
+            "CEX deposit/withdraw availability is informational: unknown flags "
+            "will be labeled unconfirmed, not treated as open; "
+            f"unknown withdrawal fee estimate=${UNKNOWN_CEX_WITHDRAW_FEE_USD:.2f} USDT"
+        )
     identity_started=time.monotonic()
     load_coingecko()
 
