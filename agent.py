@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import csv
 import datetime as dt
+import math
 import os
 import time
 
@@ -28,7 +29,7 @@ TOKENS = [
 ]
 
 def quote(chain, token_in, token_out, amount_in):
-    """Return a validated KyberSwap route quote (raw output, estimated gas USD)."""
+    """Return a validated read-only KyberSwap route quote (raw output, gas USD)."""
     if chain not in STABLE:
         raise ValueError(f"unsupported chain: {chain}")
     amount = int(amount_in)
@@ -37,18 +38,26 @@ def quote(chain, token_in, token_out, amount_in):
     response = requests.get(
         f"https://aggregator-api.kyberswap.com/{chain}/api/v1/routes",
         params={"tokenIn": token_in, "tokenOut": token_out, "amountIn": str(amount)},
-        headers={"x-client-id": "arb-paper"},
+        headers={"X-Client-Id": "arb-paper"},
         timeout=20,
     )
     response.raise_for_status()
     payload = response.json()
+    if not isinstance(payload, dict) or payload.get("code") not in (0, "0", None):
+        raise ValueError("KyberSwap returned an unsuccessful route response")
     summary = ((payload.get("data") or {}).get("routeSummary") or {})
+    # Never accept a quote for a different token pair or amount.
+    if str(summary.get("tokenIn") or "").lower() != token_in.lower():
+        raise ValueError("KyberSwap quote input token mismatch")
+    if str(summary.get("tokenOut") or "").lower() != token_out.lower():
+        raise ValueError("KyberSwap quote output token mismatch")
+    if str(summary.get("amountIn") or "") != str(amount):
+        raise ValueError("KyberSwap quote input amount mismatch")
     amount_out = int(summary.get("amountOut") or 0)
     gas_value = float(summary.get("gasUsd") or 0)
-    if amount_out <= 0 or gas_value < 0:
+    if amount_out <= 0 or not math.isfinite(gas_value) or gas_value < 0:
         raise ValueError("KyberSwap returned an invalid or empty route")
     return amount_out, gas_value
-
 
 def fill(levels, qty=None, usd=None):
     """Walk an order book; return the filled counterpart or None if depth is insufficient."""
