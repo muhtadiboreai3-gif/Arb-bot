@@ -102,7 +102,7 @@ jobs:
           COINGECKO_API_KEY: ${{ secrets.COINGECKO_API_KEY }}
           KYBER_API_KEY: ${{ secrets.KYBER_API_KEY }}
           JUPITER_API_KEY: ${{ secrets.JUPITER_API_KEY }}
-          OPENOCEAN_ENABLED: "0"
+          OPENOCEAN_ENABLED: "1"
           BIRDEYE_API_KEY: ${{ secrets.BIRDEYE_API_KEY }}
           ARBITRAGESCANNER_API_KEY: ${{ secrets.ARBITRAGESCANNER_API_KEY }}
           GENESIS_API_KEY: ${{ secrets.GENESIS_API_KEY }}
@@ -112,7 +112,7 @@ jobs:
           TOKEN_SNIFFER_API_KEY: ${{ secrets.TOKEN_SNIFFER_API_KEY }}
           GOPLUS_ENABLED: "1"
           COINCARP_DISCOVERY: "1"
-          COINCARP_MAX_LIST_PAGES_PER_RUN: "20"
+          COINCARP_MAX_LIST_PAGES_PER_RUN: "50"
           COINGECKO_API_BASE: ${{ vars.COINGECKO_API_BASE }}
           KYBER_API_BASE: ${{ vars.KYBER_API_BASE }}
           CHAIN_CONFIG_JSON: ${{ vars.CHAIN_CONFIG_JSON }}
@@ -140,12 +140,12 @@ jobs:
           MIN_DEX_VOLUME_24H: "0"
           MIN_CEX_VOLUME_24H: "0"
           MIN_TXNS_24H: "0"
-          MIN_AGE_HOURS: "24"
+          MIN_AGE_HOURS: "0"
           BLOCKLIST: ${{ vars.BLOCKLIST }}
-          MEME_MODE: "0"
+          MEME_MODE: "1"
           MEME_MIN_LIQ_USD: "0"
           MEME_MIN_VOL_USD: "0"
-          MEME_MIN_NET_PCT: "8"
+          MEME_MIN_NET_PCT: "0"
           MEME_MIN_AGE_H: "0"
           MEME_MIN_TXNS: "0"
           MEME_EXTRA_SLIPPAGE_PCT: "2"
@@ -176,11 +176,14 @@ jobs:
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # Rebase before staging generated output to avoid pull --rebase
+          # failing because docs/data.json is already staged/committed locally.
+          git fetch origin main
+          git rebase origin/main
           git add docs/data.json
           if git diff --cached --quiet; then
             echo "Dashboard data has not changed."
             exit 0
           fi
           git commit -m "Update dashboard data [skip ci]"
-          git pull --rebase origin main
           git push origin HEAD:main
