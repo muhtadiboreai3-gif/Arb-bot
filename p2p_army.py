@@ -114,7 +114,7 @@ def scan_p2p_army(session: requests.Session | None = None) -> tuple[list[dict], 
     api_key = os.getenv("P2P_ARMY_API_KEY", "").strip()
     if not api_key:
         return [], {"enabled": False, "reason": "P2P_ARMY_API_KEY_missing", "books": 0}
-    markets = [x.lower() for x in _csv("P2P_ARMY_MARKETS", "binance,bybit,okx,bitget,bingx,kucoin,mexc")]
+    markets = [x.lower() for x in _csv("P2P_ARMY_MARKETS", "binance,bybit,okx,bitget,bingx,kucoin,mexc,huobi")]
     fiats = [x.upper() for x in _csv("P2P_ARMY_FIATS", "EGP")]
     assets = [x.upper() for x in _csv("P2P_ARMY_ASSETS", "USDT")]
     limit = max(1, min(50, int(os.getenv("P2P_ARMY_AD_LIMIT", "20"))))
