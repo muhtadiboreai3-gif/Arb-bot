@@ -184,6 +184,44 @@ def asset_alert_key(symbol):
     return f"ASSET|{base}" if base else ""
 
 
+def select_best_routes_per_asset(dex_rows, cex_rows):
+    """Return one globally most profitable confirmed Spot route per base asset."""
+    best_dex={}
+    best_cex={}
+    suppressed=dust=0
+    for row in sorted(dex_rows,key=lambda item:-float(item[5])):
+        asset=str(row[3]).strip().upper()
+        if float(row[5]) < MIN_REPORT_NET_USD:
+            dust += 1
+            continue
+        if not asset or asset in best_dex:
+            suppressed += 1
+            continue
+        best_dex[asset]=row
+    for row in sorted(cex_rows,key=lambda item:float(item.get("net_usd",0)),reverse=True):
+        asset=str(row.get("symbol","")).split("/")[0].strip().upper()
+        if asset and asset not in best_cex:
+            best_cex[asset]=row
+        elif asset:
+            suppressed += 1
+
+    dex_winners=[]
+    cex_winners=[]
+    for asset in set(best_dex) | set(best_cex):
+        dex_row=best_dex.get(asset)
+        cex_row=best_cex.get(asset)
+        if dex_row is not None and cex_row is not None:
+            if float(dex_row[5]) >= float(cex_row.get("net_usd",0)):
+                dex_winners.append(dex_row)
+            else:
+                cex_winners.append(cex_row)
+        elif dex_row is not None:
+            dex_winners.append(dex_row)
+        else:
+            cex_winners.append(cex_row)
+    return dex_winners, cex_winners, suppressed, dust
+
+
 def should_notify(key,net_usd,sent,now_ts):
     prev=sent.get(key)
     if not isinstance(prev,dict): return True
@@ -484,45 +522,13 @@ def main():
     state["cursor"]=(cursor+processed)%len(found) if found else 0
     # Persist progress, but do not mark alert cooldowns before Telegram confirms delivery.
     save_state(state); _append_rows(rows)
-    # Select one globally best route per asset across DEX↔CEX and CEX↔CEX.
-    # Ranking uses confirmed net USD after fees and order-book depth.
-    best_dex={}
-    suppressed=dust=0
-    for row in sorted(rows,key=lambda r:-r[5]):
-        asset=str(row[3]).strip().upper()
-        if row[5] < MIN_REPORT_NET_USD:
-            dust += 1
-            continue
-        if not asset or asset in best_dex:
-            suppressed += 1
-            continue
-        best_dex[asset]=row
-
+    # Select the highest confirmed net-USD route per asset across both Spot strategies.
     cex_confirmed=confirm_cex_cex(exchanges, prices)
-    best_cex={}
-    for row in sorted(cex_confirmed,key=lambda item:item.get("net_usd",0),reverse=True):
-        asset=str(row.get("symbol","")).split("/")[0].strip().upper()
-        if asset and asset not in best_cex:
-            best_cex[asset]=row
-
-    dex_winners=set()
-    cex_winners=set()
-    for asset in set(best_dex) | set(best_cex):
-        dex_row=best_dex.get(asset)
-        cex_row=best_cex.get(asset)
-        if dex_row is not None and cex_row is not None:
-            if float(dex_row[5]) >= float(cex_row.get("net_usd",0)):
-                dex_winners.add(asset)
-            else:
-                cex_winners.add(asset)
-        elif dex_row is not None:
-            dex_winners.add(asset)
-        else:
-            cex_winners.add(asset)
+    dex_winners, winning_cex, suppressed, dust = select_best_routes_per_asset(rows, cex_confirmed)
 
     fresh=[]; suspicious=[]; pending={}
-    for asset in sorted(dex_winners,key=lambda name:best_dex[name][5],reverse=True):
-        row=best_dex[asset]
+    for row in sorted(dex_winners,key=lambda item:-float(item[5])):
+        asset=str(row[3]).strip().upper()
         net_usd=float(row[5])
         alert_key=asset_alert_key(asset)
         if not should_notify(alert_key,net_usd,sent,now_ts):
@@ -532,9 +538,8 @@ def main():
         (suspicious if net_usd>MAX_PLAUSIBLE_NET_USD else fresh).append(row)
 
     message = _make_report(tokens, found, checked, failed, rows, issues, fresh, suspicious, suppressed, dust)
-    winning_cex=[best_cex[asset] for asset in cex_winners]
     cex_section, cex_pending = format_cex_sections(winning_cex, [], sent, now_ts)
-    message += "\\n\\n" + cex_section
+    message += "\n\n" + cex_section
     pending.update(cex_pending)
     delivered=agent.telegram(message)
     if delivered:
