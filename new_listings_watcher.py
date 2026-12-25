@@ -164,7 +164,7 @@ def dex_pairs_for_symbol(symbol: str, contract: str | None) -> list[dict]:
 
 
 def fmt_usd(value: float) -> str:
-    return f"\${value:,.2f}"
+    return f"${value:,.2f}"
 
 
 def format_alert(title: str, symbol: str | None, contract: str | None, listing_time: str,
