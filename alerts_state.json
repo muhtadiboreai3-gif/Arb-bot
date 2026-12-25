@@ -11,13 +11,13 @@
       "symbol": "ULTIMA"
     },
     "bingx|bsc|0x4f0ed1f48beaa4797a62202a21804cadc2170d6b|DEX->CEX": {
-      "ts": 1798225882.5423424,
-      "net": 0.7026,
+      "ts": 1798227981.1343875,
+      "net": 2.1407,
       "symbol": "SHOPINX"
     },
     "bingx|base|0x5ca35ebc4f25b042d2cae75914c7e882e631fa9a|DEX->CEX": {
-      "ts": 1798219206.5396078,
-      "net": 0.2819,
+      "ts": 1798227981.1343875,
+      "net": 0.1219,
       "symbol": "NEIROCTO"
     },
     "bingx|bsc|0xc8fb80fcc03f699c70ff0cc08c09106288888888|DEX->CEX": {
@@ -36,8 +36,8 @@
       "symbol": "TOWNS"
     },
     "kucoin|bsc|0x6ced5c6d3f913b48d59fa07abbfe9060c409087c|DEX->CEX": {
-      "ts": 1798225882.5423424,
-      "net": 68.6544,
+      "ts": 1798227981.1343875,
+      "net": 87.969,
       "symbol": "ANTFUN"
     },
     "kucoin|base|0x9215e6362f76fc781df00d51293cc7179c6c99a4|DEX->CEX": {
@@ -161,18 +161,18 @@
       "symbol": "AAPLON/USDT"
     },
     "CEX|DAG/USDT|bingx->kucoin": {
-      "ts": 1798225882.5423424,
-      "net": 1.8144625487965813,
+      "ts": 1798227981.1343875,
+      "net": 1.2791853762135927,
       "symbol": "DAG/USDT"
     },
     "CEX|ZIL/USDT|kucoin->bingx": {
-      "ts": 1798223323.656693,
-      "net": 0.12566902910766586,
+      "ts": 1798227981.1343875,
+      "net": 0.2112676720075397,
       "symbol": "ZIL/USDT"
     },
     "CEX|ZIL/USDT|kucoin->okx": {
-      "ts": 1798223323.656693,
-      "net": 0.10416831223527723,
+      "ts": 1798227981.1343875,
+      "net": 0.19454052780395958,
       "symbol": "ZIL/USDT"
     },
     "CEX|TEL/USDT|bingx->kucoin": {
@@ -241,13 +241,13 @@
       "symbol": "CREDI"
     },
     "kucoin|bsc|0x2f714d7b9a035d4ce24af8d9b6091c07e37f43fb|DEX->CEX": {
-      "ts": 1798223323.656693,
-      "net": 3.6301,
+      "ts": 1798227981.1343875,
+      "net": 2.4582,
       "symbol": "NODE"
     },
     "kucoin|bsc|0xfe2dd2d57a05f89438f3aec94eafa4070396bab0|CEX->DEX": {
-      "ts": 1798223323.656693,
-      "net": 0.2076,
+      "ts": 1798227981.1343875,
+      "net": 0.1556,
       "symbol": "MAT"
     },
     "CEX|XAN/USDT|kucoin->bingx": {
@@ -279,6 +279,21 @@
       "ts": 1798225882.5423424,
       "net": 0.05913651856122204,
       "symbol": "WIN/USDT"
+    },
+    "kucoin|bsc|0xf4b385849f2e817e92bffbfb9aeb48f950ff4444|DEX->CEX": {
+      "ts": 1798227981.1343875,
+      "net": 0.1103,
+      "symbol": "EGL1"
+    },
+    "CEX|EIGEN/USDT|okx->bingx": {
+      "ts": 1798227981.1343875,
+      "net": 0.065602209685931,
+      "symbol": "EIGEN/USDT"
+    },
+    "CEX|EIGEN/USDT|kucoin->bingx": {
+      "ts": 1798227981.1343875,
+      "net": 0.06307350091690722,
+      "symbol": "EIGEN/USDT"
     }
   },
   "cursor": 373
