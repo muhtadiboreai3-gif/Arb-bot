@@ -142,7 +142,9 @@ jobs:
           MIN_TXNS_24H: "0"
           MIN_AGE_HOURS: "0"
           BLOCKLIST: ${{ vars.BLOCKLIST }}
-          MEME_MODE: "1"
+          # Meme assets remain eligible through the normal zero-threshold path.
+          # MEME_MODE is a risk-class override, not a meme-token discovery switch.
+          MEME_MODE: "0"
           MEME_MIN_LIQ_USD: "0"
           MEME_MIN_VOL_USD: "0"
           MEME_MIN_NET_PCT: "0"
@@ -150,7 +152,8 @@ jobs:
           MEME_MIN_TXNS: "0"
           MEME_EXTRA_SLIPPAGE_PCT: "2"
           WALLET_CONFIRM: "1"
-          REQUIRE_CONFIRMED_NETWORK: "1"
+          # Keep matching-contract checks; report unknown rails as unconfirmed instead of hiding the candidate.
+          REQUIRE_CONFIRMED_NETWORK: "0"
           UNKNOWN_CEX_WITHDRAW_FEE_USD: "1.0"
           WALLET_MAX_CHECKS: ${{ vars.WALLET_MAX_CHECKS }}
           MAX_SYMBOLS: "0"
