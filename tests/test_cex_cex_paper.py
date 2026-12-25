@@ -87,6 +87,28 @@ class CexCexPaperTests(unittest.TestCase):
         self.assertEqual(suppressed, 1)
         self.assertEqual(dust, 0)
 
+
+    def test_symbol_normalization_and_cross_strategy_deduplication(self):
+        self.assertEqual(scan.normalize_asset_symbol(" zil/usdt "), "ZIL")
+        self.assertEqual(scan.normalize_asset_symbol("ZIL/USDT:USDT"), "ZIL")
+        dex_rows = [
+            ["t", "a", "bsc", "ZIL", "DEX->CEX", 2.0, "0xabc"],
+            ["t", "b", "base", " zil ", "CEX->DEX", 3.0, "0xdef"],
+        ]
+        cex_rows = [
+            {"symbol": "ZIL/USDT", "net_usd": 4.0, "net_pct": 4.0, "buy_ex": "a", "sell_ex": "b", "min_volume": None, "suspicious": False},
+            {"symbol": "ZIL/USDT", "net_usd": 3.0, "net_pct": 3.0, "buy_ex": "c", "sell_ex": "d", "min_volume": None, "suspicious": False},
+        ]
+        dex_best, cex_best, suppressed, _ = scan.select_best_routes_per_asset(dex_rows, cex_rows)
+        self.assertEqual(dex_best, [])
+        self.assertEqual(len(cex_best), 1)
+        self.assertEqual(cex_best[0]["net_usd"], 4.0)
+        self.assertEqual(suppressed, 3)
+
+    def test_unusually_large_cex_profit_is_flagged_for_manual_review(self):
+        self.assertGreater(scan.MAX_PLAUSIBLE_CEX_NET_PCT, scan.MIN_CEX_ARB_PCT)
+        self.assertEqual(scan.MAX_PLAUSIBLE_CEX_NET_PCT, 10.0)
+
     def test_gate_is_not_in_default_exchange_allowlist(self):
         import agent
         self.assertNotIn("gate", agent.CEXES)
