@@ -16,8 +16,8 @@
       "symbol": "SHOPINX"
     },
     "bingx|base|0x5ca35ebc4f25b042d2cae75914c7e882e631fa9a|DEX->CEX": {
-      "ts": 1798227981.1343875,
-      "net": 0.1219,
+      "ts": 1798230254.020166,
+      "net": 0.3582,
       "symbol": "NEIROCTO"
     },
     "bingx|bsc|0xc8fb80fcc03f699c70ff0cc08c09106288888888|DEX->CEX": {
@@ -116,8 +116,8 @@
       "symbol": "SUKU"
     },
     "kucoin|bsc|0x374c5fb7979d5fdbaad2d95409e235e5cbdfd43c|CEX->DEX": {
-      "ts": 1798220301.6138432,
-      "net": 0.126,
+      "ts": 1798230254.020166,
+      "net": 0.1695,
       "symbol": "MLK"
     },
     "kucoin|bsc|0xb86abcb37c3a4b64f74f59301aff131a1becc787|CEX->DEX": {
@@ -146,8 +146,8 @@
       "symbol": "GOOGLON/USDT"
     },
     "CEX|HEI/USDT|kucoin->bingx": {
-      "ts": 1798225882.5423424,
-      "net": 1.951446418742858,
+      "ts": 1798230254.020166,
+      "net": 0.9546081967213107,
       "symbol": "HEI/USDT"
     },
     "CEX|EVAA/USDT|kucoin->bingx": {
@@ -161,13 +161,13 @@
       "symbol": "AAPLON/USDT"
     },
     "CEX|DAG/USDT|bingx->kucoin": {
-      "ts": 1798227981.1343875,
-      "net": 1.2791853762135927,
+      "ts": 1798230254.020166,
+      "net": 0.549389538092143,
       "symbol": "DAG/USDT"
     },
     "CEX|ZIL/USDT|kucoin->bingx": {
-      "ts": 1798227981.1343875,
-      "net": 0.2112676720075397,
+      "ts": 1798230254.020166,
+      "net": 0.151897044804576,
       "symbol": "ZIL/USDT"
     },
     "CEX|ZIL/USDT|kucoin->okx": {
@@ -294,6 +294,26 @@
       "ts": 1798227981.1343875,
       "net": 0.06307350091690722,
       "symbol": "EIGEN/USDT"
+    },
+    "kucoin|base|0x6cd905df2ed214b22e0d48ff17cd4200c1c6d8a3|DEX->CEX": {
+      "ts": 1798230254.020166,
+      "net": 0.8186,
+      "symbol": "TRUST"
+    },
+    "CEX|VERITY/USDT|kucoin->bingx": {
+      "ts": 1798230254.020166,
+      "net": 0.1290384047267361,
+      "symbol": "VERITY/USDT"
+    },
+    "CEX|CARDS/USDT|kucoin->okx": {
+      "ts": 1798230254.020166,
+      "net": 0.08329071332436122,
+      "symbol": "CARDS/USDT"
+    },
+    "CEX|TLOS/USDT|kucoin->bingx": {
+      "ts": 1798230254.020166,
+      "net": 0.06687625057718982,
+      "symbol": "TLOS/USDT"
     }
   },
   "cursor": 373
