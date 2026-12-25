@@ -85,6 +85,13 @@ jobs:
           RUN_BUDGET_SEC: "1500"
           ALERT_COOLDOWN_SEC: "14400"
           ALERT_CHANGE_PCT: "0.25"
+          SCAN_CEXES: "bingx,lbank,binance,bybit,okx,kucoin,kraken,coinbase"
+          MIN_CEX_ARB_PCT: "1.0"
+          MIN_CEX_QUOTE_VOL: "0"
+          CEX_CEX_SIZE_USD: "5"
+          CEX_CEX_MAX_PAIRS: "100"
+          FUNDING_ENABLED: "1"
+          FUNDING_MIN_ABS_PCT: "0.05"
         run: python -u scan.py
 
       - name: Save PAPER data

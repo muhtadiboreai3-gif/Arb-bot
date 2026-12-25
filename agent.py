@@ -13,7 +13,14 @@ SIZE_USD = 5.0
 MIN_NET_USD = 0.0
 REBALANCE_USD = 0.05
 MAX_ROUNDTRIP_LOSS = 0.10
-CEXES = {"bingx": 0.001, "lbank": 0.001}
+DEFAULT_CEX_FEES = {
+    "bingx": 0.001, "lbank": 0.001, "binance": 0.001, "bybit": 0.001,
+    "okx": 0.001, "kucoin": 0.001, "kraken": 0.0026, "coinbase": 0.006,
+}
+_DISABLED_CEXES = {"gate", "gateio", "gate.io"}
+_enabled_cexes = [x.strip().lower() for x in os.getenv("SCAN_CEXES", ",".join(DEFAULT_CEX_FEES)).split(",") if x.strip()]
+CEXES = {name: DEFAULT_CEX_FEES[name] for name in _enabled_cexes
+         if name in DEFAULT_CEX_FEES and name not in _DISABLED_CEXES} or dict(DEFAULT_CEX_FEES)
 LOG = "paper_trades.csv"
 STABLE = {
     "bsc": ("0x55d398326f99059fF775485246999027B3197955", 18),

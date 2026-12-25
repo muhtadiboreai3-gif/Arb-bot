@@ -19,6 +19,13 @@ MIN_REPORT_NET_USD = float(os.getenv("MIN_REPORT_NET_USD","0.10"))
 MAX_PLAUSIBLE_NET_USD = float(os.getenv("MAX_PLAUSIBLE_NET_USD",str(agent.SIZE_USD*0.50)))
 ALERT_COOLDOWN_SEC = int(os.getenv("ALERT_COOLDOWN_SEC","14400"))
 ALERT_CHANGE_PCT = float(os.getenv("ALERT_CHANGE_PCT","0.25"))
+MIN_CEX_ARB_PCT = max(0.0, float(os.getenv("MIN_CEX_ARB_PCT", "1.0")))
+MIN_CEX_QUOTE_VOL = max(0.0, float(os.getenv("MIN_CEX_QUOTE_VOL", "0")))
+CEX_CEX_SIZE_USD = max(1.0, float(os.getenv("CEX_CEX_SIZE_USD", str(agent.SIZE_USD))))
+CEX_CEX_MAX_PAIRS = max(1, int(os.getenv("CEX_CEX_MAX_PAIRS", "100")))
+FUNDING_ENABLED = os.getenv("FUNDING_ENABLED", "1").strip() != "0"
+FUNDING_MIN_ABS_PCT = max(0.0, float(os.getenv("FUNDING_MIN_ABS_PCT", "0.05")))
+
 
 def load_state():
     try:
@@ -77,14 +84,21 @@ def build_tokens():
     if CACHE.exists():
         try:
             old=json.loads(CACHE.read_text(encoding="utf-8"))
-            if time.time()-float(old.get("time",0))<21600 and old.get("tokens"): return old["tokens"]
+            cached_cexes = set(old.get("cexes") or [])
+            if (time.time()-float(old.get("time",0))<21600 and old.get("tokens")
+                    and set(agent.CEXES).issubset(cached_cexes)):
+                return old["tokens"]
         except (OSError,ValueError,TypeError): pass
     coin_rows=get(CG+"/coins/list",include_platform="true")
     coins={row["id"]:row.get("platforms") or {} for row in coin_rows if isinstance(row,dict) and row.get("id")}
     tokens={}
     for cex in agent.CEXES:
         for page in range(1,60):
-            payload=get(f"{CG}/exchanges/{cex}/tickers",page=page)
+            try:
+                payload=get(f"{CG}/exchanges/{cex}/tickers",page=page)
+            except Exception as exc:
+                print(f"CoinGecko tickers skipped for {cex} page {page}: {type(exc).__name__}")
+                break
             tickers=payload.get("tickers",[]) if isinstance(payload,dict) else []
             if not tickers: break
             for ticker in tickers:
@@ -99,7 +113,9 @@ def build_tokens():
             time.sleep(0.5)
     if not tokens: raise RuntimeError("CoinGecko returned no exchange-listed tokens with supported contracts")
     result=list(tokens.values()); temp=CACHE.with_suffix(".tmp")
-    temp.write_text(json.dumps({"time":time.time(),"tokens":result}),encoding="utf-8"); temp.replace(CACHE)
+    temp.write_text(json.dumps({
+        "time": time.time(), "cexes": sorted(agent.CEXES), "tokens": result
+    }), encoding="utf-8"); temp.replace(CACHE)
     return result
 
 def dex_prices(chain,addresses):
@@ -157,6 +173,212 @@ def should_notify(key,net_usd,sent,now_ts):
     if elapsed>=ALERT_COOLDOWN_SEC or prev_net<=0: return True
     return abs(net_usd-prev_net)/prev_net>=ALERT_CHANGE_PCT
 
+
+def _positive(value):
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if number > 0 and number < float("inf") else None
+
+
+def _buy_book_fill(asks, budget_usd):
+    remaining = float(budget_usd)
+    quantity = spent = 0.0
+    for level in asks or []:
+        if not isinstance(level, (list, tuple)) or len(level) < 2:
+            continue
+        price, amount = _positive(level[0]), _positive(level[1])
+        if price is None or amount is None:
+            continue
+        take = min(amount, remaining / price)
+        quantity += take
+        cost = take * price
+        spent += cost
+        remaining -= cost
+        if remaining <= max(1e-8, budget_usd * 1e-10):
+            return quantity, spent
+    return None
+
+
+def _sell_book_fill(bids, quantity):
+    remaining, proceeds = float(quantity), 0.0
+    for level in bids or []:
+        if not isinstance(level, (list, tuple)) or len(level) < 2:
+            continue
+        price, amount = _positive(level[0]), _positive(level[1])
+        if price is None or amount is None:
+            continue
+        take = min(amount, remaining)
+        proceeds += take * price
+        remaining -= take
+        if remaining <= max(1e-10, quantity * 1e-10):
+            return proceeds
+    return None
+
+
+def _market_taker_fee(exchange, symbol):
+    market = getattr(exchange, "markets", {}).get(symbol, {})
+    fee = market.get("taker") if isinstance(market, dict) else None
+    try:
+        fee = float(fee)
+        if 0 <= fee <= 0.05:
+            return fee
+    except (TypeError, ValueError, OverflowError):
+        pass
+    return float(agent.CEXES.get(getattr(exchange, "id", ""), 0.001))
+
+
+def cex_cex_candidates(exchanges, prices):
+    """Build every cross-venue Spot direction; no default 24h-volume filter."""
+    by_symbol = {}
+    for name, tickers in prices.items():
+        exchange = exchanges.get(name)
+        if exchange is None or not isinstance(tickers, dict):
+            continue
+        markets = getattr(exchange, "markets", {})
+        for symbol, ticker in tickers.items():
+            if not isinstance(symbol, str) or not symbol.endswith("/USDT") or not isinstance(ticker, dict):
+                continue
+            market = markets.get(symbol)
+            if not isinstance(market, dict) or market.get("spot") is not True or market.get("active") is False:
+                continue
+            bid, ask = _positive(ticker.get("bid")), _positive(ticker.get("ask"))
+            if bid is None or ask is None or ask < bid:
+                continue
+            volume = _positive(ticker.get("quoteVolume"))
+            if MIN_CEX_QUOTE_VOL > 0 and volume is not None and volume < MIN_CEX_QUOTE_VOL:
+                continue
+            by_symbol.setdefault(symbol, []).append((name, bid, ask, volume))
+    candidates = []
+    for symbol, venues in by_symbol.items():
+        for buy in venues:
+            for sell in venues:
+                if buy[0] == sell[0]:
+                    continue
+                gross_pct = (sell[1] - buy[2]) / buy[2] * 100.0
+                buy_fee = _market_taker_fee(exchanges[buy[0]], symbol)
+                sell_fee = _market_taker_fee(exchanges[sell[0]], symbol)
+                net_estimate = gross_pct - (buy_fee + sell_fee) * 100.0
+                if net_estimate >= MIN_CEX_ARB_PCT:
+                    known_volumes = [v for v in (buy[3], sell[3]) if v is not None]
+                    candidates.append({
+                        "symbol": symbol, "buy_ex": buy[0], "sell_ex": sell[0],
+                        "gross_pct": gross_pct, "estimated_net_pct": net_estimate,
+                        "min_volume": min(known_volumes) if known_volumes else None,
+                    })
+    candidates.sort(key=lambda row: row["estimated_net_pct"], reverse=True)
+    return candidates[:CEX_CEX_MAX_PAIRS]
+
+
+def confirm_cex_cex(exchanges, prices):
+    """Confirm with both order books, buying a quote budget and selling the same base quantity."""
+    confirmed, books = [], {}
+    for candidate in cex_cex_candidates(exchanges, prices):
+        buy_name, sell_name, symbol = candidate["buy_ex"], candidate["sell_ex"], candidate["symbol"]
+        try:
+            for name in (buy_name, sell_name):
+                key = (name, symbol)
+                if key not in books:
+                    books[key] = exchanges[name].fetch_order_book(symbol, limit=20)
+            bought = _buy_book_fill(books[(buy_name, symbol)].get("asks"), CEX_CEX_SIZE_USD)
+            if not bought:
+                continue
+            quantity, spent = bought
+            proceeds = _sell_book_fill(books[(sell_name, symbol)].get("bids"), quantity)
+            if proceeds is None:
+                continue
+            buy_fee = _market_taker_fee(exchanges[buy_name], symbol)
+            sell_fee = _market_taker_fee(exchanges[sell_name], symbol)
+            net_usd = proceeds * (1 - sell_fee) - spent * (1 + buy_fee)
+            net_pct = net_usd / (spent * (1 + buy_fee)) * 100.0
+            if net_pct >= MIN_CEX_ARB_PCT:
+                confirmed.append({
+                    **candidate, "net_usd": net_usd, "net_pct": net_pct,
+                    "spent_usd": spent, "proceeds_usd": proceeds,
+                    "suspicious": net_pct > 25.0,
+                })
+        except Exception as exc:
+            print(f"CEX-CEX confirmation skipped {symbol} {buy_name}->{sell_name}: {type(exc).__name__}")
+    return sorted(confirmed, key=lambda row: row["net_pct"], reverse=True)
+
+
+def fetch_funding_snapshot(limit=5):
+    """Funding is derivative-only context, never a Spot signal or part of Spot profit."""
+    if not FUNDING_ENABLED:
+        return []
+    try:
+        import ccxt
+    except ImportError:
+        return []
+    rows = []
+    for name in ("bingx", "binance", "bybit"):
+        if name not in agent.CEXES:
+            continue
+        try:
+            exchange = getattr(ccxt, name)({
+                "enableRateLimit": True, "timeout": 20000,
+                "options": {"defaultType": "swap"},
+            })
+            if not exchange.has.get("fetchFundingRates"):
+                continue
+            exchange.load_markets()
+            for symbol, info in (exchange.fetch_funding_rates() or {}).items():
+                if not isinstance(info, dict) or info.get("fundingRate") is None:
+                    continue
+                rate = float(info["fundingRate"]) * 100.0
+                if abs(rate) >= FUNDING_MIN_ABS_PCT:
+                    rows.append({
+                        "exchange": name, "symbol": symbol, "funding_pct": rate,
+                        "interval": info.get("interval") or info.get("fundingInterval"),
+                    })
+        except Exception as exc:
+            print(f"Funding context unavailable for {name}: {type(exc).__name__}")
+    rows.sort(key=lambda row: abs(row["funding_pct"]), reverse=True)
+    return rows[:limit]
+
+
+def format_cex_sections(confirmed, funding, sent, now_ts):
+    fresh, suspicious, pending = [], [], {}
+    suppressed = 0
+    for row in confirmed:
+        key = f"CEX|{row['symbol']}|{row['buy_ex']}->{row['sell_ex']}"
+        if not should_notify(key, row["net_usd"], sent, now_ts):
+            suppressed += 1
+            continue
+        if key in pending:
+            continue
+        pending[key] = {"ts": now_ts, "net": row["net_usd"], "symbol": row["symbol"]}
+        (suspicious if row["suspicious"] else fresh).append(row)
+    lines = [
+        f"فرص CEX↔CEX بعد فحص العمق والرسوم: {len(fresh)} | مشبوهة: {len(suspicious)} | مكررة مكتومة: {suppressed}",
+        f"حجم المحاكاة: {CEX_CEX_SIZE_USD:.2f} USDT | حد الصافي: {MIN_CEX_ARB_PCT:.2f}% | حد حجم 24س: {MIN_CEX_QUOTE_VOL:.0f} (صفر = بلا حد)",
+    ]
+    if fresh:
+        lines.append("فرص CEX↔CEX PAPER جديدة:")
+        for row in fresh[:15]:
+            volume = "غير متاح" if row["min_volume"] is None else "$" + f"{row['min_volume']:,.0f}"
+            lines.append(
+                f"{row['symbol'].split('/')[0]} | شراء {row['buy_ex']} ← بيع {row['sell_ex']} | "
+                f"صافي {row['net_pct']:+.3f}% (" + "$" + f"{row['net_usd']:+.4f}" + ") | حجم أدنى معروف: " + volume
+            )
+    else:
+        lines.append("لا توجد فرص CEX↔CEX جديدة اجتازت فحص عمق دفتر الأوامر والرسوم في هذه الدورة.")
+    if suspicious:
+        lines.append("⚠️ فجوات مرتفعة بصورة غير معتادة — لا تعتمدها دون تحقق مستقل:")
+        for row in suspicious[:10]:
+            lines.append(
+                f"{row['symbol']} | {row['buy_ex']} → {row['sell_ex']} | "
+                f"{row['net_pct']:.2f}% | " + "$" + f"{row['net_usd']:.4f}"
+            )
+    if funding:
+        lines.append("معلومات Funding من أسواق العقود فقط (ليست فرص Spot ولا تدخل في حساب الربح):")
+        for row in funding:
+            interval = f" | الفترة: {row['interval']}" if row["interval"] else ""
+            lines.append(f"• {row['exchange']} | {row['symbol']} | {row['funding_pct']:+.4f}%{interval}")
+    return "\n".join(lines), pending
+
+
 def _append_rows(rows):
     new_file=not os.path.exists(agent.LOG)
     with open(agent.LOG,"a",newline="",encoding="utf-8") as handle:
@@ -193,7 +415,17 @@ def main():
         try:
             import ccxt
             exchange=getattr(ccxt,name)({"enableRateLimit":True,"timeout":30000})
-            exchange.load_markets(); exchanges[name]=exchange; prices[name]=exchange.fetch_tickers()
+            exchange.load_markets()
+            exchanges[name] = exchange
+            raw_tickers = exchange.fetch_tickers()
+            # Strict Spot-only universe; derivative and unknown market types are excluded.
+            prices[name] = {
+                symbol: ticker for symbol, ticker in (raw_tickers or {}).items()
+                if isinstance(ticker, dict)
+                and isinstance(exchange.markets.get(symbol), dict)
+                and exchange.markets[symbol].get("spot") is True
+                and exchange.markets[symbol].get("active") is not False
+            }
         except Exception as exc:
             issues.append(f"{name}: {type(exc).__name__}"); print(f"{name} market data unavailable: {type(exc).__name__}")
     if not exchanges: raise RuntimeError("all CEX adapters failed; no scan performed")
@@ -237,7 +469,12 @@ def main():
         if alert_key in pending: continue
         pending[alert_key]={"ts":now_ts,"net":net_usd,"symbol":symbol}
         (suspicious if net_usd>MAX_PLAUSIBLE_NET_USD else fresh).append(row)
-    message=_make_report(tokens,found,checked,failed,rows,issues,fresh,suspicious,suppressed,dust)
+    message = _make_report(tokens, found, checked, failed, rows, issues, fresh, suspicious, suppressed, dust)
+    cex_confirmed = confirm_cex_cex(exchanges, prices)
+    funding = fetch_funding_snapshot()
+    cex_section, cex_pending = format_cex_sections(cex_confirmed, funding, sent, now_ts)
+    message += "\n\n" + cex_section
+    pending.update(cex_pending)
     delivered=agent.telegram(message)
     if delivered:
         sent.update(pending); state["sent"]=sent; save_state(state)
