@@ -57,6 +57,10 @@ class CexCexPaperTests(unittest.TestCase):
         self.assertTrue(rows)
         self.assertLess(rows[0]["net_pct"], rows[0]["gross_pct"])
 
+    def test_asset_dedup_key_is_shared_across_route_types(self):
+        self.assertEqual(scan.asset_alert_key("ZIL/USDT"), scan.asset_alert_key("zil"))
+        self.assertEqual(scan.asset_alert_key("ZIL"), "ASSET|ZIL")
+
     def test_gate_is_not_in_default_exchange_allowlist(self):
         import agent
         self.assertNotIn("gate", agent.CEXES)
