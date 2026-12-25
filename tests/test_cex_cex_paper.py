@@ -84,7 +84,7 @@ class CexCexPaperTests(unittest.TestCase):
         self.assertEqual(dex_best, [])
         self.assertEqual(len(cex_best), 1)
         self.assertEqual(cex_best[0]["net_usd"], 4.0)
-        self.assertEqual(suppressed, 1)
+        self.assertEqual(suppressed, 2)  # one losing DEX route plus the DEX winner beaten by CEX
         self.assertEqual(dust, 0)
 
 
