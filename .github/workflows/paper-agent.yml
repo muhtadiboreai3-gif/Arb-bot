@@ -40,7 +40,7 @@ jobs:
           fi
 
       - name: Validate Python syntax
-        run: python -m compileall -q scan.py agent.py
+        run: python -m compileall -q scan.py agent.py new_listings_watcher.py
 
       - name: Run offline unit tests
         run: python -m unittest discover -s tests -v
@@ -48,19 +48,32 @@ jobs:
       - name: Check Telegram configuration
         if: github.event_name != 'pull_request'
         env:
-          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TELEGRAM_TOKEN: \${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: \${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
           test -n "$TELEGRAM_TOKEN" || { echo "TELEGRAM_TOKEN is missing"; exit 1; }
           test -n "$TELEGRAM_CHAT_ID" || { echo "TELEGRAM_CHAT_ID is missing"; exit 1; }
           echo "Telegram credentials are configured (values are not printed)."
 
+      # An outage in the optional watcher must not block the main PAPER scan.
+      - name: Watch BingX new listings vs PancakeSwap & DEXs
+        if: github.event_name != 'pull_request'
+        continue-on-error: true
+        env:
+          TELEGRAM_TOKEN: \${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: \${{ secrets.TELEGRAM_CHAT_ID }}
+          PAUSED: \${{ vars.PAUSED }}
+        run: python -u new_listings_watcher.py
+
       - name: Run PAPER scanner
         if: github.event_name != 'pull_request'
         env:
-          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          PAUSED: ${{ vars.PAUSED }}
+          TELEGRAM_TOKEN: \${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: \${{ secrets.TELEGRAM_CHAT_ID }}
+          PAUSED: \${{ vars.PAUSED }}
+          MIN_REPORT_NET_USD: "0.10"
+          ALERT_COOLDOWN_SEC: "14400"
+          ALERT_CHANGE_PCT: "0.25"
         run: python -u scan.py
 
       - name: Save PAPER data
@@ -69,7 +82,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git pull --rebase origin "$GITHUB_REF_NAME"
-          for file in paper_trades.csv tokens_cache.json report.txt; do
+          for file in paper_trades.csv tokens_cache.json alerts_state.json bingx_listings_state.json report.txt; do
             if [ -f "$file" ]; then git add "$file"; fi
           done
           if git diff --cached --quiet; then
