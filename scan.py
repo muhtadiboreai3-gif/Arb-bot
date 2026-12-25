@@ -23,7 +23,7 @@ MIN_CEX_ARB_PCT = max(0.0, float(os.getenv("MIN_CEX_ARB_PCT", "1.0")))
 MIN_CEX_QUOTE_VOL = max(0.0, float(os.getenv("MIN_CEX_QUOTE_VOL", "0")))
 CEX_CEX_SIZE_USD = max(1.0, float(os.getenv("CEX_CEX_SIZE_USD", str(agent.SIZE_USD))))
 CEX_CEX_MAX_PAIRS = max(1, int(os.getenv("CEX_CEX_MAX_PAIRS", "100")))
-FUNDING_ENABLED = os.getenv("FUNDING_ENABLED", "1").strip() != "0"
+FUNDING_ENABLED = False  # Hard lock: this repository scanner is Spot-only.
 FUNDING_MIN_ABS_PCT = max(0.0, float(os.getenv("FUNDING_MIN_ABS_PCT", "0.05")))
 
 
@@ -164,6 +164,12 @@ def candidates(tokens,cex_prices,dex):
         gap=max(gaps,default=0.0)
         if gap>=MIN_GAP: found.append((gap,cex,symbol,chain,address))
     return sorted(found,key=lambda row:(row[0],row[1],row[2],row[3],row[4].lower()),reverse=True)
+
+def asset_alert_key(symbol):
+    """One cooldown identity per asset, shared by DEX/CEX and CEX/CEX routes."""
+    base = str(symbol or "").split("/")[0].strip().upper()
+    return f"ASSET|{base}" if base else ""
+
 
 def should_notify(key,net_usd,sent,now_ts):
     prev=sent.get(key)
@@ -349,7 +355,7 @@ def format_cex_sections(confirmed, funding, sent, now_ts):
             suppressed += 1
             continue
         seen_symbols.add(base_symbol)
-        key = f"CEX|{base_symbol}"
+        key = asset_alert_key(base_symbol)
         if not should_notify(key, row["net_usd"], sent, now_ts):
             suppressed += 1
             continue
@@ -476,7 +482,7 @@ def main():
             suppressed += 1
             continue
         seen_dex_symbols.add(asset)
-        alert_key=f"DEX|{asset}"
+        alert_key=asset_alert_key(asset)
         if not should_notify(alert_key,net_usd,sent,now_ts): suppressed+=1; continue
         pending[alert_key]={"ts":now_ts,"net":net_usd,"symbol":asset}
         (suspicious if net_usd>MAX_PLAUSIBLE_NET_USD else fresh).append(row)
