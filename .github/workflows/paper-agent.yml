@@ -37,6 +37,9 @@ jobs:
             pip install ccxt requests
           fi
 
+      - name: Validate Python syntax
+        run: python -m compileall -q scan.py agent.py
+
       - name: Check Telegram configuration
         env:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
