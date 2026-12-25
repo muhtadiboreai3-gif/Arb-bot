@@ -484,33 +484,57 @@ def main():
     state["cursor"]=(cursor+processed)%len(found) if found else 0
     # Persist progress, but do not mark alert cooldowns before Telegram confirms delivery.
     save_state(state); _append_rows(rows)
-    fresh=[]; suspicious=[]; pending={}; suppressed=dust=0
-    seen_dex_symbols = set()
+    # Select one globally best route per asset across DEX↔CEX and CEX↔CEX.
+    # Ranking uses confirmed net USD after fees and order-book depth.
+    best_dex={}
+    suppressed=dust=0
     for row in sorted(rows,key=lambda r:-r[5]):
-        _,cex,chain,symbol,side,net_usd,address=row
-        if net_usd<MIN_REPORT_NET_USD: dust+=1; continue
-        # One DEX/CEX opportunity per asset, regardless of chain, venue or direction.
-        asset = str(symbol).upper()
-        if asset in seen_dex_symbols:
+        asset=str(row[3]).strip().upper()
+        if row[5] < MIN_REPORT_NET_USD:
+            dust += 1
+            continue
+        if not asset or asset in best_dex:
             suppressed += 1
             continue
-        seen_dex_symbols.add(asset)
+        best_dex[asset]=row
+
+    cex_confirmed=confirm_cex_cex(exchanges, prices)
+    best_cex={}
+    for row in sorted(cex_confirmed,key=lambda item:item.get("net_usd",0),reverse=True):
+        asset=str(row.get("symbol","")).split("/")[0].strip().upper()
+        if asset and asset not in best_cex:
+            best_cex[asset]=row
+
+    dex_winners=set()
+    cex_winners=set()
+    for asset in set(best_dex) | set(best_cex):
+        dex_row=best_dex.get(asset)
+        cex_row=best_cex.get(asset)
+        if dex_row is not None and cex_row is not None:
+            if float(dex_row[5]) >= float(cex_row.get("net_usd",0)):
+                dex_winners.add(asset)
+            else:
+                cex_winners.add(asset)
+        elif dex_row is not None:
+            dex_winners.add(asset)
+        else:
+            cex_winners.add(asset)
+
+    fresh=[]; suspicious=[]; pending={}
+    for asset in sorted(dex_winners,key=lambda name:best_dex[name][5],reverse=True):
+        row=best_dex[asset]
+        net_usd=float(row[5])
         alert_key=asset_alert_key(asset)
-        if not should_notify(alert_key,net_usd,sent,now_ts): suppressed+=1; continue
+        if not should_notify(alert_key,net_usd,sent,now_ts):
+            suppressed += 1
+            continue
         pending[alert_key]={"ts":now_ts,"net":net_usd,"symbol":asset}
         (suspicious if net_usd>MAX_PLAUSIBLE_NET_USD else fresh).append(row)
+
     message = _make_report(tokens, found, checked, failed, rows, issues, fresh, suspicious, suppressed, dust)
-    cex_confirmed = confirm_cex_cex(exchanges, prices)
-    # Do not show an asset again in CEX↔CEX if it already appears in CEX↔DEX.
-    dex_reported = {str(row[3]).upper() for row in fresh + suspicious}
-    cex_confirmed = [
-        row for row in cex_confirmed
-        if str(row.get("symbol", "")).split("/")[0].upper() not in dex_reported
-    ]
-    # Derivatives/Funding are disabled: this scanner reports Spot opportunities only.
-    funding = []
-    cex_section, cex_pending = format_cex_sections(cex_confirmed, funding, sent, now_ts)
-    message += "\n\n" + cex_section
+    winning_cex=[best_cex[asset] for asset in cex_winners]
+    cex_section, cex_pending = format_cex_sections(winning_cex, [], sent, now_ts)
+    message += "\\n\\n" + cex_section
     pending.update(cex_pending)
     delivered=agent.telegram(message)
     if delivered:
