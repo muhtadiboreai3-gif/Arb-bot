@@ -104,10 +104,12 @@ The repository retains the experimental read-only MEV observer code and its test
 الموصل الموجود سابقاً يستعمل `ARBITRAGESCANNER_API_KEY` ويستورد فرص spot-spot كرموز مراقبة فقط. لا يُسمح لبيانات المزود بتجاوز فحوص الماسح الداخلية أو فلتر Gate.
 
 ### المصادر الأخرى من القائمة
-- **P2P.Army:** واجهة API العامة التي أمكن التحقق منها تخص بيانات P2P/أسعار الصرف، ولم يتأكد أنها توفر إشارات DEX–CEX. لذلك لم نربط endpoint غير مناسب.
-- **SpreadScan:** يعرض مقارنة الأسعار والسيولة والرسوم وحالة التحويل، لكن لم نعثر على توثيق API عام موثوق. يلزم API أو webhook رسمي من المزود قبل ربطه.
-- **BJF Crypto Arbitrage Scanner المجاني:** تطبيق Windows مستقل؛ لم يُعلن عن API للنسخة المجانية. يستخدم للمقارنة اليدوية فقط، ولا يجري البوت كشطاً لواجهة التطبيق أو هندسة عكسية له.
-- **CexDexSpreadScanner Telegram:** إشارات القناة تُعامل كمصدر بشري غير موثوق فقط. لا يجري تسجيل دخول userbot أو قراءة جلسات خاصة؛ يلزم Bot API مع صلاحية قانونية/إدارية للقناة أو webhook رسمي. وتُرفض إشارات Gate حتى عند إدخالها مستقبلاً.
+- **P2P.Army:** تم ربط API الموثق في مراقب منفصل كل 10 دقائق. يجمع فروق أسعار P2P بين منصات مختلفة للعملة المحلية المحددة، ويعرض السعة الإعلانية المشتركة كمعلومة فقط. لا يدخل في فرص Spot CEX/DEX ولا يحسب ربحاً قابلاً للتنفيذ.
+- **CryptoSpread / SpreadScan:** لم يظهر API عام موثق أو صلاحية ربط بيانات حساب؛ لذلك لم نكشط واجهات الدخول أو ننسخ قواعد بيانات خاصة. طُبقت المبادئ القابلة للتحقق داخل المحرك: VWAP حسب حجم الصفقة، فحص عمق دفتر الأوامر، الرسوم والتكاليف، وسجل الفرص. لا توجد حالياً احتمالية تقارب إحصائية 14 يوماً ولا تنبيه خروج آلي.
+- **DexCexRadar:** لا يوجد feed/API عام موثق في الصفحة العامة. مبادئ CEX↔CEX وCEX↔DEX، عمق الدفتر، مقارنة عروض المجمعات والتحقق من المسار موجودة في محركنا المستقل؛ لا نسحب إشاراته الخاصة ولا ندعي اتصالاً بخوادمه.
+- **VoltArb:** لا يوجد API عام موثق لبيانات Scanner/Tracker. نستخدم المبادئ المناسبة لوضع Spot فقط: دفاتر الأوامر، VWAP، التكاليف، حالة الشبكة وسجل PAPER. لم نفعّل Spot-Futures أو Futures-Futures أو التمويل/الرافعة لأنها خارج نطاق Spot فقط.
+- **BJF Crypto Arbitrage Scanner المجاني:** تطبيق Windows مستقل؛ لا يوجد API معلن للنسخة المجانية. لا يجري كشط واجهة التطبيق أو هندسة عكسية له.
+- **CexDexSpreadScanner Telegram:** لا تُقرأ قنوات خاصة عبر userbot أو جلسات شخصية؛ يلزم Bot API مصرح به أو webhook رسمي قبل الربط.
 
 لا توجد مفاتيح Genesis أو ArbitrageScanner داخل المستودع. من دون مفاتيح API صالحة سيستمر البوت بمصادره الحالية دون توقف، ولن تظهر نتائج هذين المزودين. هذه الموصلات لا تنفذ أوامر تداول أو تحويلات.
 
@@ -237,3 +239,14 @@ The specialist review is integrated into the Telegram alert formatter in `arb_ru
 - Workflow `p2p-army-observer` runs every 10 minutes and can also be started manually. It has its own alert cooldown and never places orders, signs, transfers, or accesses wallets.
 - P2P prices are not directly comparable with Spot order books: payment methods, advertiser limits, completion rate, account eligibility, fees, settlement delays and counterparty risk remain unverified. Treat every alert as a lead for manual review.
 - API docs: https://p2p.army/en/p2p-api/docs. P2P.Army requires an API key in the `X-APIKEY` header for data methods. Raw/row-level data may not be redistributed or resold; only derived aggregate indicators are used here.
+
+
+## مبادئ المقارنة من CryptoSpread وDexCexRadar وVoltArb (Spot فقط)
+
+- **السعر القابل للتنفيذ لا أفضل سعر معلن:** يحسب الماسح متوسط التنفيذ المرجح بالحجم (VWAP) عبر مستويات دفتر الأوامر، ويقارن الكمية نفسها على جهة البيع، بدلاً من الاعتماد على ticker spread وحده.
+- **CEX–CEX:** يُشترط عمق شراء كافٍ، ثم يُختبر بيع نفس كمية الأصل ويُخصم رسوم المنصتين والتكلفة المقدرة، مع التحقق من مسار الشبكة.
+- **CEX–DEX:** تُراجع مجمعات DEX المكتشفة، وهوية العقد، مرجع السعر، الانزلاق، الرسوم، أمان الرمز، وتأكيد عرض المسار قبل إرسال التنبيه.
+- **سجل الفرص وPAPER:** تُسجل الفرص المؤكدة ولقطات المحاكاة في SQLite ويمكن مراجعتها عبر أوامر Telegram `/history` و`/paper`. السجل ليس تاريخاً كاملاً لكل تحديثات السبريد ولا ينتج احتمالات تقارب إحصائية حتى الآن.
+- **لا نقل لقواعد بيانات خاصة:** أسماء المنتجات ومزايا صفحاتها ليست ترخيصاً لنسخ قواعد بيانات المشتركين أو كشط واجهات تتطلب تسجيل دخول. تُستخدم الوثائق والبيانات العامة المصرح بها فقط، وأي مصدر API جديد يحتاج مفتاحاً رسمياً وشروط استخدام واضحة.
+
+P2P.Army API docs: https://p2p.army/en/p2p-api/docs. P2P observer is separate and has its own cooldown state; it never changes the core Spot scanner's candidate filters.
