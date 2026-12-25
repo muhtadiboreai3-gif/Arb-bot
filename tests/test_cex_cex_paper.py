@@ -61,6 +61,21 @@ class CexCexPaperTests(unittest.TestCase):
         self.assertEqual(scan.asset_alert_key("ZIL/USDT"), scan.asset_alert_key("zil"))
         self.assertEqual(scan.asset_alert_key("ZIL"), "ASSET|ZIL")
 
+    def test_asset_dedup_key_is_shared_across_route_types(self):
+        self.assertEqual(scan.asset_alert_key("ZIL/USDT"), scan.asset_alert_key("zil"))
+        self.assertEqual(scan.asset_alert_key("ZIL"), "ASSET|ZIL")
+        self.assertFalse(scan.FUNDING_ENABLED)
+
+    def test_cex_cex_keeps_only_highest_net_usd_route_per_asset(self):
+        rows = [
+            {"symbol": "ZIL/USDT", "net_usd": 1.0, "net_pct": 1.0, "buy_ex": "a", "sell_ex": "b", "min_volume": None, "suspicious": False},
+            {"symbol": "ZIL/USDT", "net_usd": 2.0, "net_pct": 2.0, "buy_ex": "c", "sell_ex": "d", "min_volume": None, "suspicious": False},
+        ]
+        message, pending = scan.format_cex_sections(rows, [], {}, 1000)
+        self.assertEqual(len(pending), 1)
+        self.assertIn("شراء c", message)
+        self.assertNotIn("شراء a", message)
+
     def test_gate_is_not_in_default_exchange_allowlist(self):
         import agent
         self.assertNotIn("gate", agent.CEXES)
