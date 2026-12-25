@@ -244,24 +244,8 @@ def _send_alerts_with_ai(alerts: list[str]) -> bool:
 
 m.send_alerts = _send_alerts_with_ai
 
-# Optional P2P.Army observer. It is a separate P2P signal channel and never
-# enters Spot CEX/DEX eligibility or the scanner's profit calculation.
-_original_main = m.main
-
-def _main_with_p2p_observer():
-    result = _original_main()
-    try:
-        from p2p_army import scan_p2p_army, format_p2p_alert
-        p2p_rows, diagnostics = scan_p2p_army()
-        print("P2P.Army diagnostics:", diagnostics, flush=True)
-        if p2p_rows:
-            # Send derived aggregate signals only; raw ad rows are not persisted or relayed.
-            m.send_alerts([format_p2p_alert(row) for row in p2p_rows[:5]])
-    except Exception as exc:
-        print(f"P2P.Army observer skipped ({type(exc).__name__})", flush=True)
-    return result
-
-m.main = _main_with_p2p_observer
+# P2P.Army runs in its own scheduled observer workflow with a persistent cooldown.
+# Keeping it separate prevents duplicate alerts from the main Spot scan.
 
 if __name__ == "__main__":
     m.main()
