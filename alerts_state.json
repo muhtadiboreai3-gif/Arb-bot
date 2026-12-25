@@ -130,92 +130,92 @@
       "net": 0.1053,
       "symbol": "SD"
     },
-    "CEX|PNUT/USDT|kucoin->okx": {
+    "ASSET|PNUT/USDT|KUCOIN->OKX": {
       "ts": 1798220301.6138432,
       "net": 1.6500025000000011,
       "symbol": "PNUT/USDT"
     },
-    "CEX|LAT/USDT|kucoin->okx": {
+    "ASSET|LAT/USDT|KUCOIN->OKX": {
       "ts": 1798223323.656693,
       "net": 2.2458103665537728,
       "symbol": "LAT/USDT"
     },
-    "CEX|GOOGLON/USDT|kucoin->bingx": {
+    "ASSET|GOOGLON/USDT|KUCOIN->BINGX": {
       "ts": 1798220301.6138432,
       "net": 0.8135644881269837,
       "symbol": "GOOGLON/USDT"
     },
-    "CEX|HEI/USDT|kucoin->bingx": {
+    "ASSET|HEI/USDT|KUCOIN->BINGX": {
       "ts": 1798230254.020166,
       "net": 0.9546081967213107,
       "symbol": "HEI/USDT"
     },
-    "CEX|EVAA/USDT|kucoin->bingx": {
+    "ASSET|EVAA/USDT|KUCOIN->BINGX": {
       "ts": 1798220301.6138432,
       "net": 0.6254336399474374,
       "symbol": "EVAA/USDT"
     },
-    "CEX|AAPLON/USDT|kucoin->bingx": {
+    "ASSET|AAPLON/USDT|KUCOIN->BINGX": {
       "ts": 1798220301.6138432,
       "net": 0.531889577083132,
       "symbol": "AAPLON/USDT"
     },
-    "CEX|DAG/USDT|bingx->kucoin": {
+    "ASSET|DAG/USDT|BINGX->KUCOIN": {
       "ts": 1798230254.020166,
       "net": 0.549389538092143,
       "symbol": "DAG/USDT"
     },
-    "CEX|ZIL/USDT|kucoin->bingx": {
+    "ASSET|ZIL/USDT|KUCOIN->BINGX": {
       "ts": 1798230254.020166,
       "net": 0.151897044804576,
       "symbol": "ZIL/USDT"
     },
-    "CEX|ZIL/USDT|kucoin->okx": {
+    "ASSET|ZIL/USDT|KUCOIN->OKX": {
       "ts": 1798227981.1343875,
       "net": 0.19454052780395958,
       "symbol": "ZIL/USDT"
     },
-    "CEX|TEL/USDT|bingx->kucoin": {
+    "ASSET|TEL/USDT|BINGX->KUCOIN": {
       "ts": 1798220301.6138432,
       "net": 0.152324888226528,
       "symbol": "TEL/USDT"
     },
-    "CEX|USTC/USDT|kucoin->bingx": {
+    "ASSET|USTC/USDT|KUCOIN->BINGX": {
       "ts": 1798225882.5423424,
       "net": 0.16134795716388428,
       "symbol": "USTC/USDT"
     },
-    "CEX|SENT/USDT|kucoin->okx": {
+    "ASSET|SENT/USDT|KUCOIN->OKX": {
       "ts": 1798220301.6138432,
       "net": 0.09348603351955465,
       "symbol": "SENT/USDT"
     },
-    "CEX|SENT/USDT|kucoin->bingx": {
+    "ASSET|SENT/USDT|KUCOIN->BINGX": {
       "ts": 1798220301.6138432,
       "net": 0.09231843575419152,
       "symbol": "SENT/USDT"
     },
-    "CEX|GTAI/USDT|kucoin->bingx": {
+    "ASSET|GTAI/USDT|KUCOIN->BINGX": {
       "ts": 1798220301.6138432,
       "net": 0.07887240356083147,
       "symbol": "GTAI/USDT"
     },
-    "CEX|MANA/USDT|okx->kucoin": {
+    "ASSET|MANA/USDT|OKX->KUCOIN": {
       "ts": 1798220301.6138432,
       "net": 0.06495008496176702,
       "symbol": "MANA/USDT"
     },
-    "CEX|JELLYJELLY/USDT|bingx->kucoin": {
+    "ASSET|JELLYJELLY/USDT|BINGX->KUCOIN": {
       "ts": 1798220301.6138432,
       "net": 0.06350083752093916,
       "symbol": "JELLYJELLY/USDT"
     },
-    "CEX|MTV/USDT|kucoin->bingx": {
+    "ASSET|MTV/USDT|KUCOIN->BINGX": {
       "ts": 1798220301.6138432,
       "net": 0.06273841304349137,
       "symbol": "MTV/USDT"
     },
-    "CEX|XCH/USDT|kucoin->okx": {
+    "ASSET|XCH/USDT|KUCOIN->OKX": {
       "ts": 1798220301.6138432,
       "net": 0.05700616921269219,
       "symbol": "XCH/USDT"
@@ -250,32 +250,32 @@
       "net": 0.1556,
       "symbol": "MAT"
     },
-    "CEX|XAN/USDT|kucoin->bingx": {
+    "ASSET|XAN/USDT|KUCOIN->BINGX": {
       "ts": 1798223323.656693,
       "net": 0.11068947559550679,
       "symbol": "XAN/USDT"
     },
-    "CEX|CAP/USDT|kucoin->bingx": {
+    "ASSET|CAP/USDT|KUCOIN->BINGX": {
       "ts": 1798223323.656693,
       "net": 0.10323913043478328,
       "symbol": "CAP/USDT"
     },
-    "CEX|KAIA/USDT|kucoin->okx": {
+    "ASSET|KAIA/USDT|KUCOIN->OKX": {
       "ts": 1798223323.656693,
       "net": 0.07111134457500068,
       "symbol": "KAIA/USDT"
     },
-    "CEX|KAIA/USDT|kucoin->bingx": {
+    "ASSET|KAIA/USDT|KUCOIN->BINGX": {
       "ts": 1798223323.656693,
       "net": 0.0660844303181829,
       "symbol": "KAIA/USDT"
     },
-    "CEX|NEA/USDT|bingx->kucoin": {
+    "ASSET|NEA/USDT|BINGX->KUCOIN": {
       "ts": 1798225882.5423424,
       "net": 0.29556398535832873,
       "symbol": "NEA/USDT"
     },
-    "CEX|WIN/USDT|kucoin->bingx": {
+    "ASSET|WIN/USDT|KUCOIN->BINGX": {
       "ts": 1798225882.5423424,
       "net": 0.05913651856122204,
       "symbol": "WIN/USDT"
@@ -285,12 +285,12 @@
       "net": 0.1103,
       "symbol": "EGL1"
     },
-    "CEX|EIGEN/USDT|okx->bingx": {
+    "ASSET|EIGEN/USDT|OKX->BINGX": {
       "ts": 1798227981.1343875,
       "net": 0.065602209685931,
       "symbol": "EIGEN/USDT"
     },
-    "CEX|EIGEN/USDT|kucoin->bingx": {
+    "ASSET|EIGEN/USDT|KUCOIN->BINGX": {
       "ts": 1798227981.1343875,
       "net": 0.06307350091690722,
       "symbol": "EIGEN/USDT"
@@ -300,260 +300,45 @@
       "net": 0.8186,
       "symbol": "TRUST"
     },
-    "CEX|VERITY/USDT|kucoin->bingx": {
+    "ASSET|VERITY/USDT|KUCOIN->BINGX": {
       "ts": 1798230254.020166,
       "net": 0.1290384047267361,
       "symbol": "VERITY/USDT"
     },
-    "CEX|CARDS/USDT|kucoin->okx": {
+    "ASSET|CARDS/USDT|KUCOIN->OKX": {
       "ts": 1798230254.020166,
       "net": 0.08329071332436122,
       "symbol": "CARDS/USDT"
     },
-    "CEX|TLOS/USDT|kucoin->bingx": {
+    "ASSET|TLOS/USDT|KUCOIN->BINGX": {
       "ts": 1798230254.020166,
       "net": 0.06687625057718982,
       "symbol": "TLOS/USDT"
-    },
-    "DEX|ANTFUN": {
-      "ts": 1798231759.8975081,
-      "net": 103.9455,
-      "symbol": "ANTFUN"
-    },
-    "DEX|OBT": {
-      "ts": 1798231759.8975081,
-      "net": 47.8384,
-      "symbol": "OBT"
-    },
-    "DEX|SNDKB": {
-      "ts": 1798231759.8975081,
-      "net": 34.6902,
-      "symbol": "SNDKB"
-    },
-    "DEX|PLAI": {
-      "ts": 1798231759.8975081,
-      "net": 12.1078,
-      "symbol": "PLAI"
-    },
-    "DEX|LYN": {
-      "ts": 1798231759.8975081,
-      "net": 12.0634,
-      "symbol": "LYN"
-    },
-    "DEX|ZKJ": {
-      "ts": 1798231759.8975081,
-      "net": 10.4614,
-      "symbol": "ZKJ"
-    },
-    "DEX|GMEE": {
-      "ts": 1798231759.8975081,
-      "net": 9.7997,
-      "symbol": "GMEE"
-    },
-    "DEX|POLS": {
-      "ts": 1798231759.8975081,
-      "net": 7.5723,
-      "symbol": "POLS"
-    },
-    "DEX|ULTIMA": {
-      "ts": 1798231759.8975081,
-      "net": 4.4401,
-      "symbol": "ULTIMA"
-    },
-    "DEX|CREDI": {
-      "ts": 1798231759.8975081,
-      "net": 4.0232,
-      "symbol": "CREDI"
-    },
-    "DEX|NODE": {
-      "ts": 1798231759.8975081,
-      "net": 2.2135,
-      "symbol": "NODE"
-    },
-    "DEX|SHOPINX": {
-      "ts": 1798234129.4697056,
-      "net": 1.3109,
-      "symbol": "SHOPINX"
-    },
-    "DEX|ORAI": {
-      "ts": 1798231759.8975081,
-      "net": 1.1527,
-      "symbol": "ORAI"
-    },
-    "DEX|NFT": {
-      "ts": 1798231759.8975081,
-      "net": 1.0736,
-      "symbol": "NFT"
-    },
-    "DEX|TRUST": {
-      "ts": 1798231759.8975081,
-      "net": 0.8256,
-      "symbol": "TRUST"
-    },
-    "DEX|TON": {
-      "ts": 1798231759.8975081,
-      "net": 0.5685,
-      "symbol": "TON"
-    },
-    "DEX|XPR": {
-      "ts": 1798231759.8975081,
-      "net": 0.4997,
-      "symbol": "XPR"
-    },
-    "DEX|HTX": {
-      "ts": 1798231759.8975081,
-      "net": 0.4993,
-      "symbol": "HTX"
-    },
-    "DEX|NEIROCTO": {
-      "ts": 1798231759.8975081,
-      "net": 0.4237,
-      "symbol": "NEIROCTO"
-    },
-    "DEX|LMWR": {
-      "ts": 1798231759.8975081,
-      "net": 0.2679,
-      "symbol": "LMWR"
-    },
-    "DEX|CTM": {
-      "ts": 1798231759.8975081,
-      "net": 0.2303,
-      "symbol": "CTM"
-    },
-    "DEX|4EVER": {
-      "ts": 1798231759.8975081,
-      "net": 0.1934,
-      "symbol": "4EVER"
-    },
-    "DEX|SUKU": {
-      "ts": 1798231759.8975081,
-      "net": 0.1897,
-      "symbol": "SUKU"
-    },
-    "DEX|MLK": {
-      "ts": 1798231759.8975081,
-      "net": 0.1695,
-      "symbol": "MLK"
-    },
-    "DEX|ZIL": {
-      "ts": 1798231759.8975081,
-      "net": 0.1605,
-      "symbol": "ZIL"
-    },
-    "DEX|TLOS": {
-      "ts": 1798231759.8975081,
-      "net": 0.1556,
-      "symbol": "TLOS"
-    },
-    "DEX|REACT": {
-      "ts": 1798231759.8975081,
-      "net": 0.1292,
-      "symbol": "REACT"
-    },
-    "DEX|MAT": {
-      "ts": 1798231759.8975081,
-      "net": 0.1183,
-      "symbol": "MAT"
-    },
-    "CEX|LAT": {
-      "ts": 1798231759.8975081,
-      "net": 2.5374852941176487,
-      "symbol": "LAT"
-    },
-    "CEX|PNUT": {
-      "ts": 1798231759.8975081,
-      "net": 1.3221287128712884,
-      "symbol": "PNUT"
-    },
-    "CEX|HEI": {
-      "ts": 1798231759.8975081,
-      "net": 1.1145138523114753,
-      "symbol": "HEI"
-    },
-    "CEX|GOOGLON": {
-      "ts": 1798231759.8975081,
-      "net": 0.8210654219493918,
-      "symbol": "GOOGLON"
-    },
-    "CEX|EVAA": {
-      "ts": 1798231759.8975081,
-      "net": 0.652135027985075,
-      "symbol": "EVAA"
-    },
-    "CEX|DAG": {
-      "ts": 1798234129.4697056,
-      "net": 0.3649742072523141,
-      "symbol": "DAG"
-    },
-    "CEX|AAPLON": {
-      "ts": 1798231759.8975081,
-      "net": 0.5333220967741932,
-      "symbol": "AAPLON"
-    },
-    "CEX|USTC": {
-      "ts": 1798231759.8975081,
-      "net": 0.1701475409836073,
-      "symbol": "USTC"
-    },
-    "CEX|SENT": {
-      "ts": 1798231759.8975081,
-      "net": 0.09270240295748788,
-      "symbol": "SENT"
-    },
-    "CEX|EIGEN": {
-      "ts": 1798231759.8975081,
-      "net": 0.07352489732260903,
-      "symbol": "EIGEN"
-    },
-    "CEX|MTV": {
-      "ts": 1798231759.8975081,
-      "net": 0.0672402588172698,
-      "symbol": "MTV"
-    },
-    "CEX|XCH": {
-      "ts": 1798231759.8975081,
-      "net": 0.060380675203725254,
-      "symbol": "XCH"
-    },
-    "CEX|ZIL": {
-      "ts": 1798234129.4697056,
-      "net": 0.1354078231267346,
-      "symbol": "ZIL"
-    },
-    "CEX|TLOS": {
-      "ts": 1798234129.4697056,
-      "net": 0.05528606582590001,
-      "symbol": "TLOS"
-    },
-    "CEX|GTAI": {
-      "ts": 1798232769.2510662,
-      "net": 0.06838198819526653,
-      "symbol": "GTAI"
-    },
-    "DEX|FUEL": {
-      "ts": 1798234129.4697056,
-      "net": 0.1133,
-      "symbol": "FUEL"
     },
     "ASSET|ANTFUN": {
       "ts": 1798235346.7418296,
       "net": 68.1499,
       "symbol": "ANTFUN"
     },
+    "ASSET|OBT": {
+      "ts": 1798231759.8975081,
+      "net": 47.8384,
+      "symbol": "OBT"
+    },
     "ASSET|SNDKB": {
       "ts": 1798235346.7418296,
       "net": 34.7828,
       "symbol": "SNDKB"
     },
-    "ASSET|LYN": {
-      "ts": 1798235346.7418296,
-      "net": 12.1599,
-      "symbol": "LYN"
-    },
     "ASSET|PLAI": {
       "ts": 1798235346.7418296,
       "net": 12.1078,
       "symbol": "PLAI"
+    },
+    "ASSET|LYN": {
+      "ts": 1798235346.7418296,
+      "net": 12.1599,
+      "symbol": "LYN"
     },
     "ASSET|ZKJ": {
       "ts": 1798235346.7418296,
@@ -570,30 +355,35 @@
       "net": 7.5285,
       "symbol": "POLS"
     },
+    "ASSET|ULTIMA": {
+      "ts": 1798231759.8975081,
+      "net": 4.4401,
+      "symbol": "ULTIMA"
+    },
     "ASSET|CREDI": {
       "ts": 1798235346.7418296,
       "net": 4.0234,
       "symbol": "CREDI"
-    },
-    "ASSET|SHOPINX": {
-      "ts": 1798235346.7418296,
-      "net": 1.9669,
-      "symbol": "SHOPINX"
     },
     "ASSET|NODE": {
       "ts": 1798235346.7418296,
       "net": 1.6442,
       "symbol": "NODE"
     },
-    "ASSET|NFT": {
+    "ASSET|SHOPINX": {
       "ts": 1798235346.7418296,
-      "net": 1.1077,
-      "symbol": "NFT"
+      "net": 1.9669,
+      "symbol": "SHOPINX"
     },
     "ASSET|ORAI": {
       "ts": 1798235346.7418296,
       "net": 1.0507,
       "symbol": "ORAI"
+    },
+    "ASSET|NFT": {
+      "ts": 1798235346.7418296,
+      "net": 1.1077,
+      "symbol": "NFT"
     },
     "ASSET|TRUST": {
       "ts": 1798235346.7418296,
@@ -605,25 +395,30 @@
       "net": 0.5504,
       "symbol": "TON"
     },
+    "ASSET|XPR": {
+      "ts": 1798231759.8975081,
+      "net": 0.4997,
+      "symbol": "XPR"
+    },
     "ASSET|HTX": {
       "ts": 1798235346.7418296,
       "net": 0.5123,
       "symbol": "HTX"
     },
     "ASSET|NEIROCTO": {
-      "ts": 1798235346.7418296,
-      "net": 0.5013,
+      "ts": 1798237655.330025,
+      "net": 0.3749,
       "symbol": "NEIROCTO"
-    },
-    "ASSET|CTM": {
-      "ts": 1798235346.7418296,
-      "net": 0.2619,
-      "symbol": "CTM"
     },
     "ASSET|LMWR": {
       "ts": 1798235346.7418296,
       "net": 0.2446,
       "symbol": "LMWR"
+    },
+    "ASSET|CTM": {
+      "ts": 1798235346.7418296,
+      "net": 0.2619,
+      "symbol": "CTM"
     },
     "ASSET|4EVER": {
       "ts": 1798235346.7418296,
@@ -635,15 +430,35 @@
       "net": 0.1718,
       "symbol": "SUKU"
     },
+    "ASSET|MLK": {
+      "ts": 1798231759.8975081,
+      "net": 0.1695,
+      "symbol": "MLK"
+    },
     "ASSET|ZIL": {
-      "ts": 1798235346.7418296,
-      "net": 0.1377,
+      "ts": 1798237655.330025,
+      "net": 0.24069127617241382,
       "symbol": "ZIL"
+    },
+    "ASSET|TLOS": {
+      "ts": 1798235346.7418296,
+      "net": 0.06466101694915238,
+      "symbol": "TLOS"
+    },
+    "ASSET|REACT": {
+      "ts": 1798231759.8975081,
+      "net": 0.1292,
+      "symbol": "REACT"
     },
     "ASSET|MAT": {
       "ts": 1798235346.7418296,
       "net": 0.1209,
       "symbol": "MAT"
+    },
+    "ASSET|LAT": {
+      "ts": 1798237655.330025,
+      "net": 1.6431638827586212,
+      "symbol": "LAT"
     },
     "ASSET|PNUT": {
       "ts": 1798235346.7418296,
@@ -655,11 +470,6 @@
       "net": 1.1110090163934423,
       "symbol": "HEI"
     },
-    "ASSET|LAT": {
-      "ts": 1798235346.7418296,
-      "net": 0.9813258152219824,
-      "symbol": "LAT"
-    },
     "ASSET|GOOGLON": {
       "ts": 1798235346.7418296,
       "net": 0.7379124114759641,
@@ -670,15 +480,15 @@
       "net": 0.622236347523982,
       "symbol": "EVAA"
     },
+    "ASSET|DAG": {
+      "ts": 1798237655.330025,
+      "net": 0.2320122969485361,
+      "symbol": "DAG"
+    },
     "ASSET|AAPLON": {
       "ts": 1798235346.7418296,
       "net": 0.5317284428529954,
       "symbol": "AAPLON"
-    },
-    "ASSET|DAG": {
-      "ts": 1798235346.7418296,
-      "net": 0.3649742072523141,
-      "symbol": "DAG"
     },
     "ASSET|USTC": {
       "ts": 1798235346.7418296,
@@ -690,20 +500,30 @@
       "net": 0.09360000000000124,
       "symbol": "SENT"
     },
-    "ASSET|GTAI": {
-      "ts": 1798235346.7418296,
-      "net": 0.08795548244911,
-      "symbol": "GTAI"
+    "ASSET|EIGEN": {
+      "ts": 1798231759.8975081,
+      "net": 0.07352489732260903,
+      "symbol": "EIGEN"
     },
     "ASSET|MTV": {
       "ts": 1798235346.7418296,
       "net": 0.08150918510932925,
       "symbol": "MTV"
     },
-    "ASSET|TLOS": {
+    "ASSET|XCH": {
+      "ts": 1798231759.8975081,
+      "net": 0.060380675203725254,
+      "symbol": "XCH"
+    },
+    "ASSET|GTAI": {
       "ts": 1798235346.7418296,
-      "net": 0.06466101694915238,
-      "symbol": "TLOS"
+      "net": 0.08795548244911,
+      "symbol": "GTAI"
+    },
+    "ASSET|FUEL": {
+      "ts": 1798237655.330025,
+      "net": 0.1617,
+      "symbol": "FUEL"
     }
   },
   "cursor": 345
