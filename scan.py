@@ -289,4 +289,16 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as exc:
+        print(f"fatal scanner error: {type(exc).__name__}")
+        try:
+            agent.telegram(
+                "⚠️ تعذر إكمال دورة ماسح PAPER.\n"
+                f"نوع الخطأ: {type(exc).__name__}.\n"
+                "راجع سجل GitHub Actions للتفاصيل. لم يتم تنفيذ أي صفقة أو تحويل."
+            )
+        except Exception as notify_exc:
+            print(f"Telegram failure notice could not be sent: {type(notify_exc).__name__}")
+        raise
