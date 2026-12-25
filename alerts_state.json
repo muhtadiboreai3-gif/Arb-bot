@@ -534,6 +534,176 @@
       "ts": 1798234129.4697056,
       "net": 0.1133,
       "symbol": "FUEL"
+    },
+    "ASSET|ANTFUN": {
+      "ts": 1798235346.7418296,
+      "net": 68.1499,
+      "symbol": "ANTFUN"
+    },
+    "ASSET|SNDKB": {
+      "ts": 1798235346.7418296,
+      "net": 34.7828,
+      "symbol": "SNDKB"
+    },
+    "ASSET|LYN": {
+      "ts": 1798235346.7418296,
+      "net": 12.1599,
+      "symbol": "LYN"
+    },
+    "ASSET|PLAI": {
+      "ts": 1798235346.7418296,
+      "net": 12.1078,
+      "symbol": "PLAI"
+    },
+    "ASSET|ZKJ": {
+      "ts": 1798235346.7418296,
+      "net": 10.1776,
+      "symbol": "ZKJ"
+    },
+    "ASSET|GMEE": {
+      "ts": 1798235346.7418296,
+      "net": 9.9192,
+      "symbol": "GMEE"
+    },
+    "ASSET|POLS": {
+      "ts": 1798235346.7418296,
+      "net": 7.5285,
+      "symbol": "POLS"
+    },
+    "ASSET|CREDI": {
+      "ts": 1798235346.7418296,
+      "net": 4.0234,
+      "symbol": "CREDI"
+    },
+    "ASSET|SHOPINX": {
+      "ts": 1798235346.7418296,
+      "net": 1.9669,
+      "symbol": "SHOPINX"
+    },
+    "ASSET|NODE": {
+      "ts": 1798235346.7418296,
+      "net": 1.6442,
+      "symbol": "NODE"
+    },
+    "ASSET|NFT": {
+      "ts": 1798235346.7418296,
+      "net": 1.1077,
+      "symbol": "NFT"
+    },
+    "ASSET|ORAI": {
+      "ts": 1798235346.7418296,
+      "net": 1.0507,
+      "symbol": "ORAI"
+    },
+    "ASSET|TRUST": {
+      "ts": 1798235346.7418296,
+      "net": 0.8636,
+      "symbol": "TRUST"
+    },
+    "ASSET|TON": {
+      "ts": 1798235346.7418296,
+      "net": 0.5504,
+      "symbol": "TON"
+    },
+    "ASSET|HTX": {
+      "ts": 1798235346.7418296,
+      "net": 0.5123,
+      "symbol": "HTX"
+    },
+    "ASSET|NEIROCTO": {
+      "ts": 1798235346.7418296,
+      "net": 0.5013,
+      "symbol": "NEIROCTO"
+    },
+    "ASSET|CTM": {
+      "ts": 1798235346.7418296,
+      "net": 0.2619,
+      "symbol": "CTM"
+    },
+    "ASSET|LMWR": {
+      "ts": 1798235346.7418296,
+      "net": 0.2446,
+      "symbol": "LMWR"
+    },
+    "ASSET|4EVER": {
+      "ts": 1798235346.7418296,
+      "net": 0.22,
+      "symbol": "4EVER"
+    },
+    "ASSET|SUKU": {
+      "ts": 1798235346.7418296,
+      "net": 0.1718,
+      "symbol": "SUKU"
+    },
+    "ASSET|ZIL": {
+      "ts": 1798235346.7418296,
+      "net": 0.1377,
+      "symbol": "ZIL"
+    },
+    "ASSET|MAT": {
+      "ts": 1798235346.7418296,
+      "net": 0.1209,
+      "symbol": "MAT"
+    },
+    "ASSET|PNUT": {
+      "ts": 1798235346.7418296,
+      "net": 1.3715594059405953,
+      "symbol": "PNUT"
+    },
+    "ASSET|HEI": {
+      "ts": 1798235346.7418296,
+      "net": 1.1110090163934423,
+      "symbol": "HEI"
+    },
+    "ASSET|LAT": {
+      "ts": 1798235346.7418296,
+      "net": 0.9813258152219824,
+      "symbol": "LAT"
+    },
+    "ASSET|GOOGLON": {
+      "ts": 1798235346.7418296,
+      "net": 0.7379124114759641,
+      "symbol": "GOOGLON"
+    },
+    "ASSET|EVAA": {
+      "ts": 1798235346.7418296,
+      "net": 0.622236347523982,
+      "symbol": "EVAA"
+    },
+    "ASSET|AAPLON": {
+      "ts": 1798235346.7418296,
+      "net": 0.5317284428529954,
+      "symbol": "AAPLON"
+    },
+    "ASSET|DAG": {
+      "ts": 1798235346.7418296,
+      "net": 0.3649742072523141,
+      "symbol": "DAG"
+    },
+    "ASSET|USTC": {
+      "ts": 1798235346.7418296,
+      "net": 0.1701475409836073,
+      "symbol": "USTC"
+    },
+    "ASSET|SENT": {
+      "ts": 1798235346.7418296,
+      "net": 0.09360000000000124,
+      "symbol": "SENT"
+    },
+    "ASSET|GTAI": {
+      "ts": 1798235346.7418296,
+      "net": 0.08795548244911,
+      "symbol": "GTAI"
+    },
+    "ASSET|MTV": {
+      "ts": 1798235346.7418296,
+      "net": 0.08150918510932925,
+      "symbol": "MTV"
+    },
+    "ASSET|TLOS": {
+      "ts": 1798235346.7418296,
+      "net": 0.06466101694915238,
+      "symbol": "TLOS"
     }
   },
   "cursor": 345
