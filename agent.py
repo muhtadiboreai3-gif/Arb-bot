@@ -43,7 +43,7 @@ def quote(chain, token_in, token_out, amount_in):
     )
     response.raise_for_status()
     payload = response.json()
-    if not isinstance(payload, dict) or payload.get("code") not in (0, "0", None):
+    if not isinstance(payload, dict) or payload.get("code") not in (0, "0"):
         raise ValueError("KyberSwap returned an unsuccessful route response")
     summary = ((payload.get("data") or {}).get("routeSummary") or {})
     # Never accept a quote for a different token pair or amount.
@@ -54,7 +54,9 @@ def quote(chain, token_in, token_out, amount_in):
     if str(summary.get("amountIn") or "") != str(amount):
         raise ValueError("KyberSwap quote input amount mismatch")
     amount_out = int(summary.get("amountOut") or 0)
-    gas_value = float(summary.get("gasUsd") or 0)
+    if summary.get("gasUsd") is None:
+        raise ValueError("KyberSwap quote is missing gas cost")
+    gas_value = float(summary["gasUsd"])
     if amount_out <= 0 or not math.isfinite(gas_value) or gas_value < 0:
         raise ValueError("KyberSwap returned an invalid or empty route")
     return amount_out, gas_value
