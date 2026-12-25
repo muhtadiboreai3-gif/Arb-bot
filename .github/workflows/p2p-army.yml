@@ -1,0 +1,49 @@
+name: p2p-army-observer
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "p2p_army.py"
+      - "p2p_army_runner.py"
+      - "tests/test_p2p_army.py"
+      - ".github/workflows/p2p-army.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: p2p-army-observer
+  cancel-in-progress: false
+
+jobs:
+  observe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Run offline P2P parser tests
+        run: python -m unittest tests.test_p2p_army -v
+      - name: Run P2P.Army read-only observer
+        env:
+          P2P_ARMY_API_KEY: ${{ secrets.P2P_ARMY_API_KEY }}
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          P2P_ARMY_FIATS: ${{ vars.P2P_ARMY_FIATS || 'EGP' }}
+          P2P_ARMY_ASSETS: ${{ vars.P2P_ARMY_ASSETS || 'USDT' }}
+          P2P_ARMY_MARKETS: ${{ vars.P2P_ARMY_MARKETS || 'binance,bybit,okx,bitget,bingx,kucoin,mexc' }}
+          P2P_ARMY_MIN_GROSS_SPREAD_PCT: ${{ vars.P2P_ARMY_MIN_GROSS_SPREAD_PCT || '0.5' }}
+        run: |
+          test -n "$P2P_ARMY_API_KEY" || { echo "P2P_ARMY_API_KEY secret is not configured; observer will skip."; exit 0; }
+          test -n "$TELEGRAM_TOKEN" || { echo "TELEGRAM_TOKEN secret is missing"; exit 1; }
+          test -n "$TELEGRAM_CHAT_ID" || { echo "TELEGRAM_CHAT_ID secret is missing"; exit 1; }
+          python -u p2p_army_runner.py
