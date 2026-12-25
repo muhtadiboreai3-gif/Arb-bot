@@ -46,9 +46,11 @@ function render(){
  if(!rows.length){list.append(el('p','لا توجد فرص مسجلة'+(q?' لهذه العملة.':' بعد. ستظهر هنا عند اكتشافها.')));return}
  for(const x of rows){
   const a=el('article'),top=el('div',null,'top'),route=el('div',null,'route');
+  const stale=!x.time||Date.now()/1000-Number(x.time)>1800;
   top.append(el('b',x.symbol||'—'),el('span','صافي تقديري '+Number(x.net||0).toFixed(2)+'%','net'));
   route.append(side('شراء',x.buy,x.buyPrice,'buy'),side('بيع',x.sell,x.sellPrice,'sell'));
-  a.append(top,route,el('div','المسار: '+(x.kind||'—')+' | الشبكة: '+(x.chain||'—')+' | '+when(x.time),'meta'));
+  a.append(top,route,el('div',stale?'⚠️ إشارة قديمة — السعر والربح قد لا يكونان صالحين الآن.':'إشارة حديثة وقت الفحص.','meta'));
+  a.append(el('div','المسار: '+(x.kind||'—')+' | الشبكة: '+(x.chain||'—')+' | '+when(x.time),'meta'));
   if(x.liquidity!=null)a.append(el('div','سيولة $'+Math.round(x.liquidity)+' | حجم 24 ساعة $'+Math.round(x.volume||0),'meta'));
   if(x.risky||x.networkChecked===false||x.networkMatch===false||(x.kind==='cex-dex'&&!x.depositWithdrawChecked))a.append(el('div','تنبيه: توجد مخاطر أو أن توافق الشبكة/الإيداع والسحب غير مؤكد.','meta'));
   if(x.pancakeSwap)a.append(el('div','مصدر DEX: PancakeSwap (بيانات مفهرسة)','meta'));
