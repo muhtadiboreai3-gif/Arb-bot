@@ -1,6 +1,14 @@
 name: paper-agent
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - "scan.py"
+      - "agent.py"
+      - "new_listings_watcher.py"
+      - ".github/workflows/paper-agent.yml"
+      - "tests/**"
   schedule:
     - cron: "*/15 * * * *"
   workflow_dispatch:
@@ -72,6 +80,9 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           PAUSED: ${{ vars.PAUSED }}
           MIN_REPORT_NET_USD: "0.10"
+          MIN_GAP_PCT: "0.01"
+          CONFIRM_BUDGET_SEC: "480"
+          RUN_BUDGET_SEC: "1500"
           ALERT_COOLDOWN_SEC: "14400"
           ALERT_CHANGE_PCT: "0.25"
         run: python -u scan.py
