@@ -72,6 +72,21 @@ class CexCexPaperTests(unittest.TestCase):
         self.assertIn("شراء c", message)
         self.assertNotIn("شراء a", message)
 
+    def test_global_best_net_usd_route_wins_across_dex_and_cex(self):
+        dex_rows = [
+            ["t", "a", "bsc", "ZIL", "DEX->CEX", 3.0, "0xabc"],
+            ["t", "b", "base", "ZIL", "CEX->DEX", 2.0, "0xdef"],
+        ]
+        cex_rows = [
+            {"symbol": "ZIL/USDT", "net_usd": 4.0, "net_pct": 4.0, "buy_ex": "a", "sell_ex": "b", "min_volume": None, "suspicious": False},
+        ]
+        dex_best, cex_best, suppressed, dust = scan.select_best_routes_per_asset(dex_rows, cex_rows)
+        self.assertEqual(dex_best, [])
+        self.assertEqual(len(cex_best), 1)
+        self.assertEqual(cex_best[0]["net_usd"], 4.0)
+        self.assertEqual(suppressed, 1)
+        self.assertEqual(dust, 0)
+
     def test_gate_is_not_in_default_exchange_allowlist(self):
         import agent
         self.assertNotIn("gate", agent.CEXES)
