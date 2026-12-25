@@ -94,7 +94,11 @@ def build_tokens():
     tokens={}
     for cex in agent.CEXES:
         for page in range(1,60):
-            payload=get(f"{CG}/exchanges/{cex}/tickers",page=page)
+            try:
+                payload=get(f"{CG}/exchanges/{cex}/tickers",page=page)
+            except Exception as exc:
+                print(f"CoinGecko tickers skipped for {cex} page {page}: {type(exc).__name__}")
+                break
             tickers=payload.get("tickers",[]) if isinstance(payload,dict) else []
             if not tickers: break
             for ticker in tickers:
