@@ -1,0 +1,66 @@
+import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock
+import scan
+
+def exchange(name, markets):
+    return SimpleNamespace(id=name, markets=markets)
+
+class CexCexPaperTests(unittest.TestCase):
+    def setUp(self):
+        self.old = (scan.MIN_CEX_QUOTE_VOL, scan.MIN_CEX_ARB_PCT, scan.CEX_CEX_SIZE_USD)
+        scan.MIN_CEX_QUOTE_VOL, scan.MIN_CEX_ARB_PCT, scan.CEX_CEX_SIZE_USD = 0, 0.1, 100
+
+    def tearDown(self):
+        scan.MIN_CEX_QUOTE_VOL, scan.MIN_CEX_ARB_PCT, scan.CEX_CEX_SIZE_USD = self.old
+
+    def test_missing_and_zero_volume_are_not_filtered(self):
+        markets = {"X/USDT": {"spot": True, "active": True, "taker": 0.001}}
+        ex = {"a": exchange("a", markets), "b": exchange("b", markets)}
+        prices = {"a": {"X/USDT": {"bid": 9.8, "ask": 10, "quoteVolume": None}},
+                  "b": {"X/USDT": {"bid": 10.5, "ask": 10.6, "quoteVolume": 0}}}
+        self.assertTrue(scan.cex_cex_candidates(ex, prices))
+
+    def test_derivative_market_is_excluded(self):
+        ex = {"a": exchange("a", {"X/USDT": {"spot": False, "type": "swap"}}),
+              "b": exchange("b", {"X/USDT": {"spot": True, "active": True}})}
+        prices = {"a": {"X/USDT": {"bid": 11, "ask": 11.1}},
+                  "b": {"X/USDT": {"bid": 10, "ask": 10.1}}}
+        self.assertEqual(scan.cex_cex_candidates(ex, prices), [])
+
+    def test_all_cross_exchange_directions_are_considered(self):
+        markets = {"X/USDT": {"spot": True, "active": True, "taker": 0.001}}
+        ex = {name: exchange(name, markets) for name in ("a", "b", "c")}
+        prices = {"a": {"X/USDT": {"bid": 9.8, "ask": 10}},
+                  "b": {"X/USDT": {"bid": 10.5, "ask": 10.6}},
+                  "c": {"X/USDT": {"bid": 10.2, "ask": 10.3}}}
+        pairs = {(x["buy_ex"], x["sell_ex"]) for x in scan.cex_cex_candidates(ex, prices)}
+        self.assertIn(("a", "b"), pairs)
+        self.assertIn(("a", "c"), pairs)
+
+    def test_depth_requires_full_buy_budget_and_same_sell_quantity(self):
+        self.assertIsNone(scan._buy_book_fill([[10, 1]], 100))
+        self.assertIsNone(scan._sell_book_fill([[10, 1]], 2))
+        bought = scan._buy_book_fill([[10, 20]], 100)
+        self.assertAlmostEqual(bought[0], 10)
+        self.assertAlmostEqual(scan._sell_book_fill([[11, 10]], bought[0]), 110)
+
+    def test_taker_fees_reduce_net_profit(self):
+        ma = {"X/USDT": {"spot": True, "active": True, "taker": 0.001}}
+        mb = {"X/USDT": {"spot": True, "active": True, "taker": 0.002}}
+        ex = {"a": exchange("a", ma), "b": exchange("b", mb)}
+        ex["a"].fetch_order_book = Mock(return_value={"asks": [[10, 20]], "bids": [[9.9, 20]]})
+        ex["b"].fetch_order_book = Mock(return_value={"asks": [[10.6, 20]], "bids": [[10.5, 20]]})
+        prices = {"a": {"X/USDT": {"bid": 9.9, "ask": 10}},
+                  "b": {"X/USDT": {"bid": 10.5, "ask": 10.6}}}
+        rows = scan.confirm_cex_cex(ex, prices)
+        self.assertTrue(rows)
+        self.assertLess(rows[0]["net_pct"], rows[0]["gross_pct"])
+
+    def test_gate_is_not_in_default_exchange_allowlist(self):
+        import agent
+        self.assertNotIn("gate", agent.CEXES)
+        self.assertNotIn("gateio", agent.CEXES)
+
+if __name__ == "__main__":
+    unittest.main()
