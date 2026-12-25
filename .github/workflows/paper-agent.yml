@@ -90,7 +90,7 @@ jobs:
           MIN_CEX_QUOTE_VOL: "0"
           CEX_CEX_SIZE_USD: "5"
           CEX_CEX_MAX_PAIRS: "100"
-          FUNDING_ENABLED: "1"
+          FUNDING_ENABLED: "0"
           FUNDING_MIN_ABS_PCT: "0.05"
         run: python -u scan.py
 
