@@ -77,7 +77,7 @@ def build_tokens():
     if CACHE.exists():
         try:
             old = json.loads(CACHE.read_text(encoding="utf-8"))
-            if time.time() - float(old.get("time", 0)) < 86400 and old.get("tokens"):
+            if time.time() - float(old.get("time", 0)) < 21600 and old.get("tokens"):  # refresh listings every 6h
                 return old["tokens"]
         except (OSError, ValueError, TypeError):
             pass
@@ -106,7 +106,7 @@ def build_tokens():
                 for chain, platform in PLATFORM.items():
                     address = str(platforms.get(platform) or "").strip()
                     if address.startswith("0x") and address.lower() != agent.STABLE[chain][0].lower():
-                        tokens[f"{cex}|{symbol}|{chain}"] = [cex, symbol, chain, address]
+                        tokens[f"{cex}|{symbol}|{chain}|{address.lower()}"] = [cex, symbol, chain, address]
             time.sleep(1.0)
 
     if not tokens:
@@ -119,7 +119,9 @@ def build_tokens():
 
 
 def dex_prices(chain: str, addresses: list[str]):
-    """Return address -> USD price, choosing the highest-liquidity indexed pool."""
+    """Return best indexed USD reference price and liquidity for either side of a pool.
+    This is a discovery reference only; agent.evaluate obtains executable route quotes.
+    """
     best = {}
     todo = sorted({str(address).lower() for address in addresses if address})
     for offset in range(0, len(todo), 30):
@@ -131,42 +133,58 @@ def dex_prices(chain: str, addresses: list[str]):
             continue
         if not isinstance(pairs, list):
             continue
+        requested = set(batch)
         for pair in pairs:
             if not isinstance(pair, dict):
                 continue
-            token = pair.get("baseToken") or {}
-            address = str(token.get("address") or "").lower()
-            price = pair.get("priceUsd")
             liquidity = float((pair.get("liquidity") or {}).get("usd") or 0)
-            if address not in batch or not price:
-                continue
+            base = pair.get("baseToken") or {}
+            quote_token = pair.get("quoteToken") or {}
+            base_addr = str(base.get("address") or "").lower()
+            quote_addr = str(quote_token.get("address") or "").lower()
             try:
-                price_value = float(price)
+                base_price = float(pair.get("priceUsd") or 0)
             except (TypeError, ValueError):
-                continue
-            if price_value <= 0:
-                continue
-            if address not in best or liquidity > best[address][1]:
-                best[address] = (price_value, liquidity)
+                base_price = 0.0
+            if base_addr in requested and base_price > 0:
+                if base_addr not in best or liquidity > best[base_addr][1]:
+                    best[base_addr] = (base_price, liquidity)
+            if quote_addr in requested and base_price > 0:
+                try:
+                    price_native = float(pair.get("priceNative") or 0)
+                    quote_price = base_price / price_native if price_native > 0 else 0.0
+                except (TypeError, ValueError):
+                    quote_price = 0.0
+                if quote_price > 0 and (quote_addr not in best or liquidity > best[quote_addr][1]):
+                    best[quote_addr] = (quote_price, liquidity)
         time.sleep(0.25)
     return {address: values[0] for address, values in best.items()}
 
 
 def candidates(tokens, cex_prices, dex):
+    """Use executable-side CEX quotes as a broad prefilter, not last trade."""
     found = []
     for cex, symbol, chain, address in tokens:
         ticker = cex_prices.get(cex, {}).get(f"{symbol}/USDT") or {}
-        cex_price = ticker.get("last") if isinstance(ticker, dict) else None
-        dex_price = dex.get(chain, {}).get(address.lower())
+        if not isinstance(ticker, dict):
+            continue
         try:
-            cex_price, dex_price = float(cex_price), float(dex_price)
+            dex_price = float(dex.get(chain, {}).get(address.lower()) or 0)
+            bid = float(ticker.get("bid") or 0)
+            ask = float(ticker.get("ask") or 0)
         except (TypeError, ValueError):
             continue
-        if cex_price > 0 and dex_price > 0:
-            gap = abs(cex_price / dex_price - 1)
-            if gap >= MIN_GAP:
-                found.append((gap, cex, symbol, chain, address))
-    return sorted(found, reverse=True)
+        if dex_price <= 0:
+            continue
+        gaps = []
+        if bid > 0:
+            gaps.append(abs(bid / dex_price - 1))
+        if ask > 0:
+            gaps.append(abs(ask / dex_price - 1))
+        gap = max(gaps, default=0.0)
+        if gap >= MIN_GAP:
+            found.append((gap, cex, symbol, chain, address))
+    return sorted(found, key=lambda row: (row[0], row[1], row[2], row[3], row[4].lower()), reverse=True)
 
 
 def main():
@@ -179,6 +197,7 @@ def main():
     tokens = build_tokens()
     exchanges = {}
     prices = {}
+    issues = []
     for name in agent.CEXES:
         try:
             exchange = getattr(ccxt, name)({"enableRateLimit": True, "timeout": 30000})
@@ -186,6 +205,7 @@ def main():
             exchanges[name] = exchange
             prices[name] = exchange.fetch_tickers()
         except Exception as exc:
+            issues.append(f"{name}: {type(exc).__name__}")
             print(f"{name} market data unavailable: {type(exc).__name__}")
     if not exchanges:
         raise RuntimeError("all CEX adapters failed; no scan performed")
@@ -224,6 +244,7 @@ def main():
                     rows.append([timestamp, cex, chain, symbol, side, round(net, 4)])
         except Exception as exc:
             failed += 1
+            issues.append(f"{cex}/{symbol}/{chain}: {type(exc).__name__}")
             print(f"candidate failed {cex}/{symbol}/{chain}: {type(exc).__name__}")
         time.sleep(0.25)
 
@@ -234,21 +255,50 @@ def main():
             writer.writerow(["time_utc", "cex", "chain", "symbol", "direction", "net_usd"])
         writer.writerows(rows)
 
-    if rows:
-        ranked = sorted(rows, key=lambda row: -row[5])
-        for offset in range(0, len(ranked), 35):
-            message = "🧪 PAPER فقط — أسعار وعروض تقديرية، لا توجد صفقات أو تحويلات حقيقية\n"
-            message += "\n".join(
-                f"{row[3]} | {row[2]} | {row[1]} | {row[4]} | صافي تقديري: ${row[5]:.4f}"
-                for row in ranked[offset:offset + 35]
-            )
-            agent.telegram(message)
+    # Always send a heartbeat/status report, even when no opportunity passes.
+    # This distinguishes a healthy scan with zero results from a silent/broken workflow.
+    ranked = sorted(rows, key=lambda row: -row[5])
+    header = (
+        "🧪 تقرير ماسح PAPER — Spot فقط\n"
+        "قراءة ومحاكاة فقط: لا أوامر شراء/بيع، لا توقيع، لا تحويلات.\n"
+        "تنبيه: أسعار DEX وعروض المسارات تقديرية؛ عقد شبكة CEX وحالة الإيداع/السحب "
+        "ليسا مؤكدين تلقائياً. لا تعتبرها فرصة تنفيذ حقيقية.\n"
+        f"الرموز: {len(tokens)} | المرشحات: {len(found)} | فحوص التأكيد: {checked} | "
+        f"أخطاء المرشحين: {failed} | نتائج PAPER: {len(rows)}"
+    )
+    if ranked:
+        lines = [
+            f"{row[3]} | {row[2]} | {row[1]} | {row[4]} | صافي تقديري: ${row[5]:.4f}"
+            for row in ranked[:50]
+        ]
+        message = header + "\n\n" + "\n".join(lines)
+        if len(ranked) > 50:
+            message += f"\n... وهناك {len(ranked) - 50} نتيجة أخرى في سجل PAPER."
+    else:
+        message = header + "\n\nلا توجد فرص اجتازت فحص الأسعار والعمق وعرض DEX في هذه الدورة."
+    if issues:
+        message += "\n\nمشكلات المصادر (مختصر): " + "؛ ".join(issues[:5])
+        if len(issues) > 5:
+            message += f"؛ ومشكلات أخرى: {len(issues) - 5}"
+    agent.telegram(message)
 
     print(
         f"tokens={len(tokens)} candidates={len(found)} checked={checked} "
-        f"failed={failed} paper_opportunities={len(rows)}"
+        f"failed={failed} paper_opportunities={len(rows)} issues={len(issues)}"
     )
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as exc:
+        print(f"fatal scanner error: {type(exc).__name__}")
+        try:
+            agent.telegram(
+                "⚠️ تعذر إكمال دورة ماسح PAPER.\n"
+                f"نوع الخطأ: {type(exc).__name__}.\n"
+                "راجع سجل GitHub Actions للتفاصيل. لم يتم تنفيذ أي صفقة أو تحويل."
+            )
+        except Exception as notify_exc:
+            print(f"Telegram failure notice could not be sent: {type(notify_exc).__name__}")
+        raise

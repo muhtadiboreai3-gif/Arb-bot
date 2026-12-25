@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import csv
 import datetime as dt
+import math
 import os
 import time
 
@@ -28,15 +29,37 @@ TOKENS = [
 ]
 
 def quote(chain, token_in, token_out, amount_in):
-    """Return (amount_out_raw, gas_usd) from KyberSwap."""
+    """Return a validated read-only KyberSwap route quote (raw output, gas USD)."""
+    if chain not in STABLE:
+        raise ValueError(f"unsupported chain: {chain}")
+    amount = int(amount_in)
+    if amount <= 0:
+        raise ValueError("quote amount must be positive")
     response = requests.get(
         f"https://aggregator-api.kyberswap.com/{chain}/api/v1/routes",
-        params={"tokenIn": token_in, "tokenOut": token_out, "amountIn": str(int(amount_in))},
-        headers={"x-client-id": "arb-paper"}, timeout=20,
+        params={"tokenIn": token_in, "tokenOut": token_out, "amountIn": str(amount)},
+        headers={"X-Client-Id": "arb-paper"},
+        timeout=20,
     )
     response.raise_for_status()
-    summary = response.json()["data"]["routeSummary"]
-    return int(summary["amountOut"]), float(summary.get("gasUsd") or 0)
+    payload = response.json()
+    if not isinstance(payload, dict) or payload.get("code") not in (0, "0"):
+        raise ValueError("KyberSwap returned an unsuccessful route response")
+    summary = ((payload.get("data") or {}).get("routeSummary") or {})
+    # Never accept a quote for a different token pair or amount.
+    if str(summary.get("tokenIn") or "").lower() != token_in.lower():
+        raise ValueError("KyberSwap quote input token mismatch")
+    if str(summary.get("tokenOut") or "").lower() != token_out.lower():
+        raise ValueError("KyberSwap quote output token mismatch")
+    if str(summary.get("amountIn") or "") != str(amount):
+        raise ValueError("KyberSwap quote input amount mismatch")
+    amount_out = int(summary.get("amountOut") or 0)
+    if summary.get("gasUsd") is None:
+        raise ValueError("KyberSwap quote is missing gas cost")
+    gas_value = float(summary["gasUsd"])
+    if amount_out <= 0 or not math.isfinite(gas_value) or gas_value < 0:
+        raise ValueError("KyberSwap returned an invalid or empty route")
+    return amount_out, gas_value
 
 def fill(levels, qty=None, usd=None):
     """Walk an order book; return the filled counterpart or None if depth is insufficient."""
@@ -76,16 +99,39 @@ def evaluate(book, fee, chain, token, decimals, q=quote, size=SIZE_USD):
     return results
 
 def telegram(message):
+    """Send PAPER alert and fail loudly if Telegram rejects it."""
     token = os.getenv("TELEGRAM_TOKEN")
     chat = os.getenv("TELEGRAM_CHAT_ID")
     if not (token and chat):
+        print("Telegram credentials missing; alert follows:")
         print(message)
-        return
-    response = requests.post(
-        f"https://api.telegram.org/bot{token}/sendMessage",
-        data={"chat_id": chat, "text": message[:4000]}, timeout=20,
-    )
-    response.raise_for_status()
+        return False
+
+    # Keep each request below Telegram's 4096-character message limit.
+    lines = message.splitlines()
+    chunks, current = [], ""
+    for line in lines:
+        candidate = line if not current else current + "\n" + line
+        if len(candidate) > 3800 and current:
+            chunks.append(current)
+            current = line
+        else:
+            current = candidate
+    if current:
+        chunks.append(current)
+
+    for chunk in chunks:
+        response = requests.post(
+            f"https://api.telegram.org/bot{token}/sendMessage",
+            data={"chat_id": chat, "text": chunk},
+            timeout=20,
+        )
+        response.raise_for_status()
+        payload = response.json()
+        if payload.get("ok") is not True:
+            raise RuntimeError("Telegram API rejected the PAPER alert")
+    return True
+
 
 def main():
     if os.getenv("PAUSED", "").strip() == "1":
