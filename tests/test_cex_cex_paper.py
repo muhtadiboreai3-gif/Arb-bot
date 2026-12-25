@@ -60,10 +60,6 @@ class CexCexPaperTests(unittest.TestCase):
     def test_asset_dedup_key_is_shared_across_route_types(self):
         self.assertEqual(scan.asset_alert_key("ZIL/USDT"), scan.asset_alert_key("zil"))
         self.assertEqual(scan.asset_alert_key("ZIL"), "ASSET|ZIL")
-
-    def test_asset_dedup_key_is_shared_across_route_types(self):
-        self.assertEqual(scan.asset_alert_key("ZIL/USDT"), scan.asset_alert_key("zil"))
-        self.assertEqual(scan.asset_alert_key("ZIL"), "ASSET|ZIL")
         self.assertFalse(scan.FUNDING_ENABLED)
 
     def test_cex_cex_keeps_only_highest_net_usd_route_per_asset(self):
