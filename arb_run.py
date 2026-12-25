@@ -244,5 +244,8 @@ def _send_alerts_with_ai(alerts: list[str]) -> bool:
 
 m.send_alerts = _send_alerts_with_ai
 
+# P2P.Army runs in its own scheduled observer workflow with a persistent cooldown.
+# Keeping it separate prevents duplicate alerts from the main Spot scan.
+
 if __name__ == "__main__":
     m.main()
