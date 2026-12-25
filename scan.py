@@ -31,7 +31,20 @@ def load_state():
     try:
         data=json.loads(STATE.read_text(encoding="utf-8"))
         if isinstance(data,dict):
-            data.setdefault("sent",{}); data.setdefault("cursor",0)
+            raw_sent=data.get("sent") if isinstance(data.get("sent"),dict) else {}
+            migrated={}
+            for key,value in raw_sent.items():
+                key=str(key)
+                if key.startswith(("DEX|","CEX|")):
+                    key="ASSET|"+key.split("|",1)[1].strip().upper()
+                previous=migrated.get(key)
+                try:
+                    if previous is None or float((value or {}).get("ts",0)) >= float((previous or {}).get("ts",0)):
+                        migrated[key]=value
+                except (AttributeError,TypeError,ValueError):
+                    migrated[key]=value
+            data["sent"]=migrated
+            data.setdefault("cursor",0)
             return data
     except (OSError,ValueError,TypeError): pass
     return {"sent":{},"cursor":0}
