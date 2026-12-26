@@ -1,8 +1,8 @@
 import unittest
 
 from arb_checks import (
-    contract_status, mark_sent, normalize_contract, opportunity_key,
-    prune_sent, should_send,
+    coin_is_new, contract_status, mark_sent, normalize_contract, opportunity_key,
+    prune_coin_alerts, prune_sent, remember_coin, should_send,
 )
 
 
@@ -41,6 +41,24 @@ class ArbChecksTests(unittest.TestCase):
         mark_sent(state, key, 1000)
         self.assertFalse(should_send(state, key, 1100, 60))
         self.assertTrue(should_send(state, key, 4700, 60))
+
+
+    def test_coin_alert_suppressed_for_24_hours(self):
+        state = {}
+        self.assertTrue(coin_is_new(state, "abc", 1000))
+        remember_coin(state, "abc", 1000)
+        self.assertFalse(coin_is_new(state, "ABC", 1000 + 23 * 3600))
+        self.assertTrue(coin_is_new(state, "abc", 1000 + 24 * 3600))
+
+    def test_coin_alert_none_means_never_repeat(self):
+        state = {}
+        remember_coin(state, "abc", 1000)
+        self.assertFalse(coin_is_new(state, "ABC", 1000 + 365 * 86400, None))
+
+    def test_coin_alerts_are_pruned_after_window(self):
+        state = {"coin_alerts": {"OLD": 1000, "NEW": 90000}}
+        prune_coin_alerts(state, 90000 + 86400, 24)
+        self.assertEqual(set(state["coin_alerts"]), {"NEW"})
 
     def test_prune_old_keys(self):
         state = {"sent_opportunities": {"old": 1, "new": 9000}}
