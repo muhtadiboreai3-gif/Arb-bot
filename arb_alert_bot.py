@@ -2854,11 +2854,19 @@ def main() -> None:
             break
     prune_sent(state, now, retention_hours=72)
     prune_coin_alerts(state, now, hours=24)
-    # Apply the same ticker-level rule to confirmed CEX-to-CEX routes.
-    cex_confirmed = [
-        row for row in cex_confirmed
-        if coin_is_new(state, row.get("symbol", ""), now, hours=24)
-    ]
+    # Apply the same ticker-level rule to confirmed CEX-to-CEX routes,
+    # and prevent two strategies from alerting the same ticker in one batch.
+    selected_coin_symbols = {str(row[1]).strip().upper() for row in final}
+    filtered_cex_confirmed = []
+    for row in cex_confirmed:
+        ticker = str(row.get("symbol") or "").strip().upper()
+        if not ticker or ticker in selected_coin_symbols:
+            continue
+        if not coin_is_new(state, ticker, now, hours=24):
+            continue
+        selected_coin_symbols.add(ticker)
+        filtered_cex_confirmed.append(row)
+    cex_confirmed = filtered_cex_confirmed
     triangle_cool = state.setdefault("triangle_cool", {})
     triangle_alert_rows = select_triangular_alerts(
         triangle_leads, triangle_cool, now,
