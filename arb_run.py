@@ -33,8 +33,9 @@ def format_alert(row: tuple) -> str:
     transfer = "الإيداع" if direction == "dex2cex" else "السحب"
 
     # The route checker confirms only the transfer leg required by this direction.
-    deposit_open = True if direction == "dex2cex" and (network or {}).get("network_confirmed") is True else None
-    withdrawal_open = True if direction == "cex2dex" and (network or {}).get("network_confirmed") is True else None
+    # Report both rails independently. Unknown is never rendered as open.
+    deposit_open = (network or {}).get("deposit_open")
+    withdrawal_open = (network or {}).get("withdrawal_open")
     required_min_pct = m.profit_threshold(risky)
     strategy = "CEX↔DEX Spot"
     lines = format_telegram_card(
