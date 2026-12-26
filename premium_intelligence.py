@@ -17,7 +17,7 @@ def _num(value: Any) -> float:
         return 0.0
 
 
-def analyze_verified_row(row: tuple, security_confidence: int = 0) -> dict[str, Any]:
+def analyze_verified_row(row: tuple, security_confidence: int = 100) -> dict[str, Any]:
     """Score a row already accepted by the deterministic scanner.
 
     Expected row shape matches arb_run.format_alert:
