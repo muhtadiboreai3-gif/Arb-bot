@@ -2788,7 +2788,7 @@ def main() -> None:
         net=cex_cex_confirmed_net(route,buy_depth,sell_bid_vwap,transfer)
         if net is None or net < CEX_CEX_MIN_NET_PCT:
             continue
-        cex_confirmed.append({"cool_key":key,"message":format_cex_cex_alert(route,net),"net_pct":net})
+        cex_confirmed.append({"cool_key":key,"symbol":str(route.get("symbol") or "").upper(),"message":format_cex_cex_alert(route,net),"net_pct":net})
         if len(cex_confirmed)>=MAX_ALERTS:
             break
     print("cex_cex_confirmation:",json.dumps({
@@ -2822,7 +2822,10 @@ def main() -> None:
     # Stable route-level de-duplication survives workflow restarts through state.json.
     # Prices/profit are deliberately excluded from the key, so tiny market changes
     # cannot make the same route look like a brand-new opportunity.
-    from arb_checks import opportunity_key, should_send, mark_sent, prune_sent
+    from arb_checks import (
+        opportunity_key, should_send, mark_sent, prune_sent,
+        coin_is_new, remember_coin, prune_coin_alerts,
+    )
     final = []
     final_keys = {}
     for row in sorted(by_coin.values(), key=lambda item: -item[0]):
@@ -2837,6 +2840,10 @@ def main() -> None:
         route_key = opportunity_key(
             symbol, chain, pool.get("addr"), buy_venue, sell_venue, "cex-dex"
         )
+        # One alert per ticker in a rolling 24-hour window, even if the same
+        # coin appears through another pool/route. The state survives Actions runs.
+        if not coin_is_new(state, symbol, now, hours=24):
+            continue
         if now - cool.get(symbol, 0) < COOLDOWN_MIN * 60:
             continue
         if not should_send(state, route_key, now, COOLDOWN_MIN):
@@ -2846,6 +2853,12 @@ def main() -> None:
         if len(final) >= MAX_ALERTS:
             break
     prune_sent(state, now, retention_hours=72)
+    prune_coin_alerts(state, now, hours=24)
+    # Apply the same ticker-level rule to confirmed CEX-to-CEX routes.
+    cex_confirmed = [
+        row for row in cex_confirmed
+        if coin_is_new(state, row.get("symbol", ""), now, hours=24)
+    ]
     triangle_cool = state.setdefault("triangle_cool", {})
     triangle_alert_rows = select_triangular_alerts(
         triangle_leads, triangle_cool, now,
@@ -2872,10 +2885,13 @@ def main() -> None:
         if send_alerts(alerts):
             for row in final:
                 state["cool"][row[1]] = now
+                remember_coin(state, row[1], now)
                 route_key = final_keys.get(id(row))
                 if route_key:
                     mark_sent(state, route_key, now)
-            for row in cex_confirmed:state["cool"][row["cool_key"]]=now
+            for row in cex_confirmed:
+                state["cool"][row["cool_key"]] = now
+                remember_coin(state, row.get("symbol", ""), now)
             for row in triangle_alert_rows:triangle_cool[row["key"]]=now
             if diagnostic_message:state["telegram_diagnostic_at"]=now
             sent=len(final)+len(cex_confirmed)+len(bingx_announcement_alerts)+len(cex_market_change_alerts)
