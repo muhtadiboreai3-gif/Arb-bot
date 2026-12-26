@@ -2809,7 +2809,34 @@ def main() -> None:
     for row in confirmed:
         if row[1] not in by_coin or row[0]>by_coin[row[1]][0]:by_coin[row[1]]=row
     paper_confirmed = list(by_coin.values())
-    final=sorted((row for row in by_coin.values() if now-cool.get(row[1],0)>=COOLDOWN_MIN*60),key=lambda row:-row[0])[:MAX_ALERTS]
+
+    # Stable route-level de-duplication survives workflow restarts through state.json.
+    # Prices/profit are deliberately excluded from the key, so tiny market changes
+    # cannot make the same route look like a brand-new opportunity.
+    from arb_checks import opportunity_key, should_send, mark_sent, prune_sent
+    final = []
+    final_keys = {}
+    for row in sorted(by_coin.values(), key=lambda item: -item[0]):
+        _, symbol, exchange_id, chain, direction = row[:5]
+        pool = row[9] if len(row) > 9 and isinstance(row[9], dict) else {}
+        dex_venue = "jupiter" if CHAIN_CONFIG.get(chain, {}).get("solana") else "kyberswap"
+        buy_venue, sell_venue = (
+            (dex_venue, str(exchange_id).lower())
+            if direction == "dex2cex"
+            else (str(exchange_id).lower(), dex_venue)
+        )
+        route_key = opportunity_key(
+            symbol, chain, pool.get("addr"), buy_venue, sell_venue, "cex-dex"
+        )
+        if now - cool.get(symbol, 0) < COOLDOWN_MIN * 60:
+            continue
+        if not should_send(state, route_key, now, COOLDOWN_MIN):
+            continue
+        final.append(row)
+        final_keys[id(row)] = route_key
+        if len(final) >= MAX_ALERTS:
+            break
+    prune_sent(state, now, retention_hours=72)
     triangle_cool = state.setdefault("triangle_cool", {})
     triangle_alert_rows = select_triangular_alerts(
         triangle_leads, triangle_cool, now,
@@ -2834,7 +2861,11 @@ def main() -> None:
             + ([diagnostic_message] if diagnostic_message else [])
         )
         if send_alerts(alerts):
-            for row in final:state["cool"][row[1]]=now
+            for row in final:
+                state["cool"][row[1]] = now
+                route_key = final_keys.get(id(row))
+                if route_key:
+                    mark_sent(state, route_key, now)
             for row in cex_confirmed:state["cool"][row["cool_key"]]=now
             for row in triangle_alert_rows:triangle_cool[row["key"]]=now
             if diagnostic_message:state["telegram_diagnostic_at"]=now
