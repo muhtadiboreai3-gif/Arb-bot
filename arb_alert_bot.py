@@ -1156,7 +1156,7 @@ def track_cex_market_changes(state: dict, exchanges: dict) -> tuple[list[str], l
             pending[symbol] += 1
             if pending[symbol] >= 2:
                 alerts.append(
-                    f"⚠️ لم يظهر سوق Spot للرمز {symbol} في لقطتي سوق ناجحتين متتاليتين على {name}. "
+                    f"⚠️ اختفاء سوق Spot للرمز {symbol} من {name} في فحصين متتاليين ناجحين. "
                     "هذا لا يؤكد الشطب؛ قد يكون توقفاً مؤقتاً أو تغييراً في بيانات السوق. "
                     "لا تصنّفه مشطوباً إلا بعد مطابقة إعلان رسمي من المنصة."
                 )
