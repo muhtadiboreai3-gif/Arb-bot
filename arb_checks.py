@@ -82,3 +82,41 @@ def rail_label(value: Any) -> str:
     if value is False:
         return "مغلق حسب بيانات المنصة وقت الفحص"
     return "غير معروف/غير مؤكد؛ لا تفترض أنه مفتوح"
+
+
+def coin_is_new(state: dict, symbol: str, now: float, hours: float | None = 24) -> bool:
+    """Return True if this ticker has not generated an alert within the window."""
+    key = str(symbol or "").strip().upper()
+    if not key:
+        return False
+    sent = state.setdefault("coin_alerts", {})
+    previous = sent.get(key)
+    try:
+        previous = float(previous)
+    except (TypeError, ValueError):
+        previous = 0.0
+    if previous <= 0:
+        return True
+    if hours is None:
+        return False
+    return float(now) - previous >= max(0.0, float(hours)) * 3600
+
+
+def remember_coin(state: dict, symbol: str, now: float) -> None:
+    """Persist the last successful Telegram alert time for a ticker."""
+    key = str(symbol or "").strip().upper()
+    if key:
+        state.setdefault("coin_alerts", {})[key] = float(now)
+
+
+def prune_coin_alerts(state: dict, now: float, hours: float | None = 24) -> None:
+    """Remove expired ticker timestamps; None retains all symbols indefinitely."""
+    sent = state.setdefault("coin_alerts", {})
+    if hours is None:
+        return
+    cutoff = float(now) - max(0.0, float(hours)) * 3600
+    state["coin_alerts"] = {
+        str(key).strip().upper(): float(value)
+        for key, value in sent.items()
+        if _is_recent(value, cutoff)
+    }
