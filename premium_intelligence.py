@@ -17,7 +17,7 @@ def _num(value: Any) -> float:
         return 0.0
 
 
-def analyze_verified_row(row: tuple) -> dict[str, Any]:
+def analyze_verified_row(row: tuple, security_confidence: int = 0) -> dict[str, Any]:
     """Score a row already accepted by the deterministic scanner.
 
     Expected row shape matches arb_run.format_alert:
@@ -66,12 +66,20 @@ def analyze_verified_row(row: tuple) -> dict[str, Any]:
     identity_score = 5 if has_contract else -15
     agents.append({"agent": "token_identity", "score": identity_score, "status": "contract_present" if has_contract else "missing_contract"})
     
-    score = max(0, min(100, 30 + sum(item["score"] for item in agents) - (10 if risky else 0)))
+    # Unknown security evidence must lower the advisory grade, never be treated as clean.
+    security_confidence = max(0, min(100, int(security_confidence or 0)))
+    security_penalty = round((100 - security_confidence) * 0.25)
+    score = max(0, min(100, 30 + sum(item["score"] for item in agents)
+                       - (10 if risky else 0) - security_penalty))
     grade = "A" if score >= 85 else "B" if score >= 70 else "C" if score >= 55 else "D"
+    agents.append({"agent": "security_evidence", "score": -security_penalty,
+                   "status": "complete" if security_confidence == 100 else "incomplete"})
 
     warnings: list[str] = []
     if not network_match:
         warnings.append("توفر الإيداع والسحب/توافق المسار غير مؤكد")
+    if security_confidence < 100:
+        warnings.append(f"أدلة أمان العقد غير مكتملة ({security_confidence}/100)؛ الدرجة مخفّضة")
     if not liquidity:
         warnings.append("بيانات سيولة المجمع غير متاحة")
     if not volume:
@@ -85,6 +93,7 @@ def analyze_verified_row(row: tuple) -> dict[str, Any]:
 
     return {
         "score": score,
+        "security_confidence": security_confidence,
         "grade": grade,
         "agents": agents,
         "warnings": warnings,
@@ -106,6 +115,7 @@ def format_candidate_review(report: dict[str, Any]) -> str:
         "pool_maturity": "عمر المجمع",
         "route_consistency": "توافق المسار",
         "token_identity": "هوية العقد",
+        "security_evidence": "أدلة الأمان",
     }
     for item in report.get("agents", []):
         if not isinstance(item, dict):
