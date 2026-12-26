@@ -1036,7 +1036,13 @@ def verify_network(exchange_id: str, currencies: dict, symbol: str, chain: str, 
                     fee_usd = max(fee_usd, fee * ask)
                 elif asset in QUOTES:
                     fee_usd = max(fee_usd, fee)
-        return {"fee_usd": fee_usd, "match": bool(row), "network_confirmed": False}
+        return {
+            "fee_usd": fee_usd,
+            "match": bool(row),
+            "network_confirmed": False,
+            "deposit_open": flag(row.get("dep")) if row else None,
+            "withdrawal_open": flag(row.get("wd")) if row else None,
+        }
 
     for row in matching:
         enabled = row.get("dep") if direction == "dex2cex" else row.get("wd")
@@ -1056,6 +1062,8 @@ def verify_network(exchange_id: str, currencies: dict, symbol: str, chain: str, 
             "fee_usd": fee_usd,
             "match": True,
             "network_confirmed": True,
+            "deposit_open": flag(row.get("dep")),
+            "withdrawal_open": flag(row.get("wd")),
             "min_deposit": num(row.get("min_deposit")),
             "min_withdraw": num(row.get("min_withdraw")),
         }
