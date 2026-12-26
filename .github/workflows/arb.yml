@@ -56,7 +56,6 @@ jobs:
         uses: actions/cache@v4
         with:
           path: |
-            state.json
             arb_ledger.sqlite3
           key: arb-state-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
