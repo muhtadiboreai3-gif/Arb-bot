@@ -82,7 +82,8 @@ def format_alert(row: tuple) -> str:
     if pool.get("url"):
         lines.append(str(pool["url"]))
 
-    # Security evidence coverage is shown separately from route profitability.
+    # Security evidence coverage is shown separately and also affects the advisory grade.
+    security_confidence = 0
     try:
         from risk_agent import assess_security
         goplus = pool.get("goplus_security")
@@ -98,6 +99,7 @@ def format_alert(row: tuple) -> str:
             goplus, pool.get("honeypot_security"),
             pool.get("tokensniffer_security"), owner_controls
         )
+        security_confidence = int(risk_report.get("confidence", 0))
         risk_label = "محجوب بإشارة خطر" if risk_report["blocked"] else (
             "بيانات مكتملة بلا إشارة حظر" if risk_report["status"] == "reviewed_no_flags"
             else "بيانات أمان غير مكتملة"
@@ -118,7 +120,7 @@ def format_alert(row: tuple) -> str:
     # Their score is advisory and cannot alter eligibility or calculated profit.
     try:
         from premium_intelligence import analyze_verified_row, format_candidate_review
-        report = analyze_verified_row(row)
+        report = analyze_verified_row(row, security_confidence=security_confidence)
         lines.append(format_candidate_review(report))
     except Exception as exc:
         print(f"premium agent review skipped ({type(exc).__name__})")
