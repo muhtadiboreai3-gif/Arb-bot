@@ -396,8 +396,8 @@
       "symbol": "TON"
     },
     "ASSET|XPR": {
-      "ts": 1798394863.7476087,
-      "net": 0.1258,
+      "ts": 1798399625.2829466,
+      "net": 0.175,
       "symbol": "XPR"
     },
     "ASSET|HTX": {
@@ -866,5 +866,5 @@
       "symbol": "TOWNS"
     }
   },
-  "cursor": 370
+  "cursor": 14
 }
