@@ -316,8 +316,8 @@
       "symbol": "TLOS/USDT"
     },
     "ASSET|ANTFUN": {
-      "ts": 1798384287.7665207,
-      "net": 75.7302,
+      "ts": 1798386040.2141986,
+      "net": 45.7771,
       "symbol": "ANTFUN"
     },
     "ASSET|OBT": {
@@ -376,8 +376,8 @@
       "symbol": "SHOPINX"
     },
     "ASSET|ORAI": {
-      "ts": 1798370819.2676713,
-      "net": 0.8824,
+      "ts": 1798386040.2141986,
+      "net": 0.7522,
       "symbol": "ORAI"
     },
     "ASSET|NFT": {
@@ -386,8 +386,8 @@
       "symbol": "NFT"
     },
     "ASSET|TRUST": {
-      "ts": 1798364683.804908,
-      "net": 0.6355,
+      "ts": 1798386040.2141986,
+      "net": 0.7685,
       "symbol": "TRUST"
     },
     "ASSET|TON": {
@@ -411,8 +411,8 @@
       "symbol": "NEIROCTO"
     },
     "ASSET|LMWR": {
-      "ts": 1798384287.7665207,
-      "net": 1.0271,
+      "ts": 1798386040.2141986,
+      "net": 0.6103,
       "symbol": "LMWR"
     },
     "ASSET|CTM": {
@@ -431,8 +431,8 @@
       "symbol": "SUKU"
     },
     "ASSET|MLK": {
-      "ts": 1798377714.392657,
-      "net": 0.2172,
+      "ts": 1798386040.2141986,
+      "net": 0.1,
       "symbol": "MLK"
     },
     "ASSET|ZIL": {
@@ -466,8 +466,8 @@
       "symbol": "PNUT"
     },
     "ASSET|HEI": {
-      "ts": 1798370819.2676713,
-      "net": 2.4283850924489805,
+      "ts": 1798386040.2141986,
+      "net": 2.4232583365816334,
       "symbol": "HEI"
     },
     "ASSET|GOOGLON": {
@@ -841,5 +841,5 @@
       "symbol": "BLESS"
     }
   },
-  "cursor": 347
+  "cursor": 6
 }
