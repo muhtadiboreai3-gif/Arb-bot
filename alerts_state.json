@@ -366,8 +366,8 @@
       "symbol": "CREDI"
     },
     "ASSET|NODE": {
-      "ts": 1798389800.407771,
-      "net": 0.7812,
+      "ts": 1798405039.5213106,
+      "net": 2.3939,
       "symbol": "NODE"
     },
     "ASSET|SHOPINX": {
@@ -406,8 +406,8 @@
       "symbol": "HTX"
     },
     "ASSET|NEIROCTO": {
-      "ts": 1798402831.749325,
-      "net": 0.1942,
+      "ts": 1798405039.5213106,
+      "net": 0.2673,
       "symbol": "NEIROCTO"
     },
     "ASSET|LMWR": {
@@ -416,8 +416,8 @@
       "symbol": "LMWR"
     },
     "ASSET|CTM": {
-      "ts": 1798387896.0294328,
-      "net": 0.2488,
+      "ts": 1798405039.5213106,
+      "net": 0.2688,
       "symbol": "CTM"
     },
     "ASSET|4EVER": {
@@ -476,8 +476,8 @@
       "symbol": "GOOGLON"
     },
     "ASSET|EVAA": {
-      "ts": 1798389800.407771,
-      "net": 0.5521145374449334,
+      "ts": 1798405039.5213106,
+      "net": 0.555432039514864,
       "symbol": "EVAA"
     },
     "ASSET|DAG": {
@@ -581,8 +581,8 @@
       "symbol": "SUT"
     },
     "ASSET|VERITY": {
-      "ts": 1798402831.749325,
-      "net": 0.42168901886183985,
+      "ts": 1798405039.5213106,
+      "net": 0.6961192893401016,
       "symbol": "VERITY"
     },
     "ASSET|COMP": {
@@ -861,8 +861,8 @@
       "symbol": "MOG"
     },
     "ASSET|TOWNS": {
-      "ts": 1798394863.7476087,
-      "net": 0.1181,
+      "ts": 1798405039.5213106,
+      "net": 0.1515,
       "symbol": "TOWNS"
     },
     "ASSET|ORDER": {
