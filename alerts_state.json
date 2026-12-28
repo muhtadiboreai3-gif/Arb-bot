@@ -411,8 +411,8 @@
       "symbol": "NEIROCTO"
     },
     "ASSET|LMWR": {
-      "ts": 1798408573.3072958,
-      "net": 0.1916,
+      "ts": 1798415661.0201933,
+      "net": 0.3128,
       "symbol": "LMWR"
     },
     "ASSET|CTM": {
@@ -481,8 +481,8 @@
       "symbol": "EVAA"
     },
     "ASSET|DAG": {
-      "ts": 1798408573.3072958,
-      "net": 0.21923092698933555,
+      "ts": 1798415661.0201933,
+      "net": 0.11727702424989772,
       "symbol": "DAG"
     },
     "ASSET|AAPLON": {
@@ -896,5 +896,5 @@
       "symbol": "WARD"
     }
   },
-  "cursor": 264
+  "cursor": 252
 }
