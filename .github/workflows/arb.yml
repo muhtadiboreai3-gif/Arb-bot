@@ -178,7 +178,9 @@ jobs:
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -f state.json
+          # Commit both generated outputs together so the later rebase starts clean.
+          # dashboard_export.py has already produced docs/data.json at this point.
+          git add -f state.json docs/data.json
           if git diff --cached --quiet; then
             echo "Scanner state is unchanged."
             exit 0
