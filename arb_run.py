@@ -17,8 +17,8 @@ from telegram_card import format_telegram_card
 
 EXCHANGE_NAMES = {
     "bingx": "BingX", "binance": "Binance", "bybit": "Bybit", "okx": "OKX",
-    "kucoin": "KuCoin", "lbank": "LBank", "kraken": "Kraken",
-    "coinbase": "Coinbase",
+    "kucoin": "KuCoin", "lbank": "LBank", "mexc": "MEXC",
+    "bitget": "Bitget", "kraken": "Kraken", "coinbase": "Coinbase",
 }
 
 
