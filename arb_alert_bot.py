@@ -135,8 +135,17 @@ AMBIG_MIN_LIQ = envf("AMBIG_MIN_LIQ_USD", 5000)
 MAX_SYMBOLS = max(0, int(envf("MAX_SYMBOLS", 0)))  # 0 means rotate through all detected symbols.
 MAX_ALERTS = max(1, int(envf("MAX_ALERTS", 15)))
 CEX_CEX_ENABLED = env("CEX_CEX_ENABLED", "1") == "1"
-CEX_CEX_MIN_NET_PCT = max(0.0, envf("CEX_CEX_MIN_NET_PCT", 0.5))
-CEX_CEX_MAX_PAIRS = max(1, min(250, int(envf("CEX_CEX_MAX_PAIRS", 60))))
+CEX_CEX_MIN_NET_PCT = max(0.0, envf("CEX_CEX_MIN_NET_PCT", 0.2))
+CEX_CEX_MAX_PAIRS = max(1, min(250, int(envf("CEX_CEX_MAX_PAIRS", 250))))
+# User-supplied watchlist is a priority hint, never an eligibility or liquidity filter.
+DEFAULT_CEX_CEX_WATCHLIST = """MAGMA CUDIS BANANA ZEROFI GEN HEI KOM YB CETUS FHE AIO HOME KGEN NAVX
+RIVER METIS MYX SAGA ZEC BRETT MOLTIFI ZKP NTX STOS REP AARK 486 SIDOOR FLY PSP NXRA
+LAIKA DEXDATA ICX SOLI XPRT FORTH HEFE ARX LNDX ZM"""
+CEX_CEX_WATCHLIST = {
+    str(item).strip().upper()
+    for item in env("CEX_CEX_WATCHLIST", DEFAULT_CEX_CEX_WATCHLIST).replace(",", " ").split()
+    if str(item).strip()
+}
 TRIANGULAR_ENABLED = env("TRIANGULAR_ENABLED", "1") == "1"
 TRIANGULAR_MIN_NET_PCT = envf("TRIANGULAR_MIN_NET_PCT", 0.2)
 TRIANGULAR_MAX_LEADS = max(1, min(500, int(envf("TRIANGULAR_MAX_LEADS", 100))))
