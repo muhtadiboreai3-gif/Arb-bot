@@ -2379,12 +2379,26 @@ def format_alert(row: tuple) -> str:
     if len(row) > 9 and isinstance(row[9], dict):
         pool = row[9]
         liquidity, volume_24h, transactions = num(pool.get("liq")), num(pool.get("vol")), num(pool.get("txn"))
+        address = str(pool.get("addr") or "غير متاح")
         level = "ضعيفة جداً" if liquidity < 1000 else "ضعيفة" if liquidity < 10000 else "محدودة" if liquidity < 50000 else "أفضل"
         message += (
+            f"\n🧾 الشبكة: {chain} | العقد: {address}"
             f"\n💧 سيولة مجمع DEX: {liquidity:,.0f}$ ({level})"
             f"\n📊 حجم تداول 24 ساعة: {volume_24h:,.0f}$ | عدد العمليات: {transactions:,.0f}"
-            "\n⚠️ السيولة المنخفضة قد تسبب انزلاقاً سعرياً وصعوبة في تنفيذ الكمية."
+            "\n⚠️ السيولة المنشورة ليست ضماناً لعمق الصفقة؛ تم استخدام عرض مسار وعمق دفتر الأوامر في التأكيد."
         )
+    if len(row) > 11 and isinstance(row[11], dict):
+        network = row[11]
+        dep = network.get("deposit_open")
+        wd = network.get("withdrawal_open")
+        label = lambda value: "مفعّل" if value is True else "متوقف" if value is False else "غير متحقق"
+        message += (
+            f"\n🌐 الإيداع: {label(dep)} | السحب: {label(wd)}"
+            f"\n💸 رسوم النقل المقدّرة: {num(network.get('fee_usd')):.4f} USDT"
+        )
+    message += (
+        "\n⚠️ PAPER/قراءة فقط: التقدير ليس تعبئة مضمونة ولا يشمل أي تكلفة مجهولة؛ لا توجد أوامر أو تحويلات."
+    )
     return message
 
 
@@ -2456,14 +2470,26 @@ def send_alerts(alerts: list[str]) -> bool:
     return True
 
 
+def network_is_confirmed_for_direction(network: dict, direction: str) -> bool:
+    """Require an explicitly confirmed transfer network and the required exchange action."""
+    if not isinstance(network, dict) or network.get("network_confirmed") is not True:
+        return False
+    required_flag = "deposit_open" if direction == "dex2cex" else "withdrawal_open"
+    return network.get(required_flag) is True
+
+
 def verify_wallet(alerts: list[tuple]) -> list[tuple]:
     confirmed=[]
     rows=sorted(alerts,key=lambda item:-item[0])[:WALLET_MAX]
-    started=time.monotonic(); failed=skipped=below_threshold=0
+    started=time.monotonic(); failed=skipped=below_threshold=network_unconfirmed=0
     for index,row in enumerate(rows,1):
         rough,symbol,ex,chain,direction,bid,ask,exact,dex_price,pool,risky,network,exchange_obj,pair=row
         if not CHAIN_CONFIG.get(chain,{}).get("solana") and not CHAIN_CONFIG.get(chain,{}).get("kyber_chain"):
             skipped+=1
+        elif not network_is_confirmed_for_direction(network, direction):
+            # Unknown funding status is never upgraded to open, even if an operator
+            # enabled informational/unconfirmed network mode for discovery.
+            network_unconfirmed+=1
         else:
             pool["risky"]=risky
             extra=network.get("fee_usd",0) if direction=="cex2dex" else 0
@@ -2477,12 +2503,14 @@ def verify_wallet(alerts: list[tuple]) -> list[tuple]:
                 else: below_threshold+=1
         print("route_confirmation_progress:",json.dumps({
             "completed":index,"planned":len(rows),"confirmed":len(confirmed),
-            "failed":failed,"unsupported_chain":skipped,"below_threshold":below_threshold,
+            "failed":failed,"unsupported_chain":skipped,"network_unconfirmed":network_unconfirmed,
+            "below_threshold":below_threshold,
             "elapsed_seconds":round(time.monotonic()-started,3),
         },sort_keys=True),flush=True)
     print("route_confirmation_summary:",json.dumps({
         "planned":len(rows),"confirmed":len(confirmed),"failed":failed,
-        "unsupported_chain":skipped,"below_threshold":below_threshold,
+        "unsupported_chain":skipped,"network_unconfirmed":network_unconfirmed,
+        "below_threshold":below_threshold,
         "elapsed_seconds":round(time.monotonic()-started,3),
     },sort_keys=True),flush=True)
     return confirmed
