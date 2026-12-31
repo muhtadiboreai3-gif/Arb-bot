@@ -404,7 +404,10 @@ def _inspect_book_snapshot(book, max_age_ms=12000, now_ms=None):
         if stamp < 100000000000:
             stamp *= 1000
         current = float(now_ms if now_ms is not None else time.time() * 1000)
-        age = max(0.0, current - stamp)
+        age = current - stamp
+        if age < -5000:
+            return {"ok": False, "reason": "future_orderbook_timestamp", "freshness": "unknown"}
+        age = max(0.0, age)
     except (TypeError, ValueError, OverflowError):
         return {"ok": False, "reason": "invalid_timestamp", "freshness": "unknown"}
     if age > max(1, int(max_age_ms)):
@@ -447,6 +450,10 @@ def confirm_cex_cex(exchanges, prices):
                     confirmed.append({
                         **candidate, "net_usd": net_usd, "net_pct": net_pct,
                         "spent_usd": spent, "proceeds_usd": proceeds, "size_usd": size,
+                        "buy_orderbook_freshness": buy_quality["freshness"],
+                        "sell_orderbook_freshness": sell_quality["freshness"],
+                        "buy_orderbook_age_ms": buy_quality.get("age_ms"),
+                        "sell_orderbook_age_ms": sell_quality.get("age_ms"),
                         "suspicious": (net_pct > MAX_PLAUSIBLE_CEX_NET_PCT or net_usd > MAX_PLAUSIBLE_NET_USD),
                     })
         except Exception as exc:
@@ -517,6 +524,7 @@ def format_cex_sections(confirmed, funding, sent, now_ts):
             lines.append(
                 f"{row['symbol'].split('/')[0]} | شراء {row['buy_ex']} ← بيع {row['sell_ex']} | "
                 f"صافي {row['net_pct']:+.3f}% (" + "$" + f"{row['net_usd']:+.4f}" + ") | حجم أدنى معروف: " + volume
+                + f" | حداثة الدفتر: شراء={row.get('buy_orderbook_freshness', 'unknown')}، بيع={row.get('sell_orderbook_freshness', 'unknown')}"
             )
     else:
         lines.append("لا توجد فرص CEX↔CEX جديدة اجتازت فحص عمق دفتر الأوامر والرسوم في هذه الدورة.")
