@@ -74,6 +74,10 @@ def integration_status(key: str, environ: dict[str, str] | None = None) -> dict[
         status = "configured_not_connectivity_tested"
     elif status == "optional_key":
         status = "key_required"
+    elif status == "implemented" and required and missing:
+        status = "disabled_by_default"
+    elif status == "implemented" and required:
+        status = "configured_not_connectivity_tested"
     return {
         "id": str(key).strip().lower(),
         "name": item["name"],
