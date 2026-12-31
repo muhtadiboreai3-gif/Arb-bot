@@ -1590,7 +1590,11 @@ def load_coincarp(state: dict, cex_symbols: set[str]) -> tuple[set[str], dict[st
         success_fresh = isinstance(cached, dict) and cached.get("ok", True) and now - num(cached.get("fetched_at")) < COINCARP_DETAIL_TTL
         failed_recently = isinstance(cached, dict) and cached.get("ok") is False and now - num(cached.get("attempted_at")) < max(COINCARP_CACHE_TTL, 3600)
         lookup_symbol = bool(item.get("lookup_symbol")) or not symbol
-        if success_fresh or failed_recently or (symbol and not candidate and not lookup_symbol):
+        # Resolve CoinCarp contracts for every CoinGecko-identified asset, not
+        # only symbols already listed on a CEX. This is essential for watch-only
+        # assets with no price, volume, market cap, or current CEX market.
+        identity_candidate = bool(symbol and symbol in CG_SYMBOLS)
+        if success_fresh or failed_recently or (symbol and not candidate and not identity_candidate and not lookup_symbol):
             continue
         if detail_requests >= COINCARP_MAX_DETAIL_FETCHES:
             deferred_detail_candidates += 1
@@ -1616,8 +1620,7 @@ def load_coincarp(state: dict, cex_symbols: set[str]) -> tuple[set[str], dict[st
     cache["assets"] = assets
     detail_candidates = {
         str(item.get("slug")): item for item in assets
-        if _coincarp_symbol(item.get("symbol")) in cex_symbols
-        and _coincarp_symbol(item.get("symbol")) in CG_SYMBOLS
+        if _coincarp_symbol(item.get("symbol")) in CG_SYMBOLS
         and item.get("slug")
     }
     addresses: dict[str, dict[str, list[str]]] = {}
@@ -1637,7 +1640,9 @@ def load_coincarp(state: dict, cex_symbols: set[str]) -> tuple[set[str], dict[st
 
     cache["details"] = details
     state["coincarp_cache"] = cache
-    print(f"CoinCarp discovery symbols={len(source_symbols)} detail pages fetched={detail_requests} detail candidates deferred={deferred_detail_candidates} CEX-matched assets={len(detail_candidates)} contracts={sum(len(v) for chains in addresses.values() for v in chains.values())}")
+    cex_matched_assets = sum(1 for item in assets if _coincarp_symbol(item.get("symbol")) in cex_symbols)
+    watch_only_assets = len(source_symbols - cex_symbols)
+    print(f"CoinCarp discovery symbols={len(source_symbols)} watch-only={watch_only_assets} CEX-matched={cex_matched_assets} CoinGecko-identified detail candidates={len(detail_candidates)} detail pages fetched={detail_requests} detail candidates deferred={deferred_detail_candidates} contracts={sum(len(v) for chains in addresses.values() for v in chains.values())}")
     return source_symbols, addresses
 
 
