@@ -35,9 +35,15 @@ python -c "from integration_registry import integration_report; import json; pri
 | 1inch | `ONEINCH_API_KEY` | موصل /quote للقراءة فقط موجود؛ يتطلب مفتاحاً واختبار اتصال منفصلاً |
 | 0x | `ZEROX_API_KEY` | موصل /price التقديري للقراءة فقط موجود؛ يتطلب مفتاحاً واختبار اتصال منفصلاً |
 
+## موصلات عروض الأسعار المضافة
+
+- Odos: طلب POST إلى `/sor/quote/v2` مع chainId وعناوين الرموز ومقدار الإدخال؛ لا يُطلب `assemble` ولا calldata. تفعيل اختياري عبر `ODOS_ENABLED=1`.
+- Velora: طلب GET إلى `/prices` مع network وsrc/dest decimals وamount؛ لا يُطلب transaction/build. تفعيل اختياري عبر `VELORA_ENABLED=1`.
+- لا تعتبر هذه الأسعار تعبئة مؤكدة؛ يجب استمرار فحوص دفتر الأوامر والعمق والرسوم والغاز والانزلاق والتحديث.
+
 ## مراجع بحث وليست تكاملات تشغيلية
 
-Hummingbot، P2P.Army، SpreadScan، DexCexRadar، VoltArb، Odos، ParaSwap/Velora، ElizaOS، Olas/Autonolas، Virtuals، Griffain، Wayfinder، SuperBots، Pionex، Cryptohopper، HaasOnline، Bitsgap، 3Commas ومشاريع GitHub المذكورة في `RESEARCH_SOURCES.md`.
+Hummingbot، P2P.Army، SpreadScan، DexCexRadar، VoltArb، ElizaOS، Olas/Autonolas، Virtuals، Griffain، Wayfinder، SuperBots، Pionex، Cryptohopper، HaasOnline، Bitsgap، 3Commas ومشاريع GitHub المذكورة في `RESEARCH_SOURCES.md`.
 
 لا ننسخ قواعد بيانات خاصة أو نكشط خدمات خلف تسجيل دخول، ولا ندمج runtimes قادرة على التداول. أي موصل جديد يحتاج توثيق API رسمي، schema ثابتاً، حدود معدل، اختبارات mock، وفحص ترخيص/أمان قبل تفعيله.
 
