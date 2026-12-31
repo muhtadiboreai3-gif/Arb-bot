@@ -155,8 +155,7 @@ def main():
 
     rows, errors = [], []
     if TRADE_MODE == "MONITOR":
-        print("MONITOR mode: market discovery only; no simulated capital or net-profit claims.")
-        return
+        print("MONITOR mode: discovery only; simulated-profit evaluation is disabled.")
     for name, fee in CEXES.items():
         try:
             exchange_class = getattr(ccxt, name)
@@ -175,8 +174,8 @@ def main():
                 for size in EVALUATION_SIZES:
                     for direction, net in evaluate(book, fee, chain, contract, decimals, size=size):
                         if net > minimum_net_usd(size):
-                        timestamp = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
-                        rows.append([timestamp, name, chain, symbol, direction, round(net, 4), size])
+                            timestamp = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+                            rows.append([timestamp, name, chain, symbol, direction, round(net, 4), size])
             except Exception as exc:
                 errors.append(f"{name} {symbol}: {type(exc).__name__}")
             time.sleep(0.3)
@@ -185,7 +184,7 @@ def main():
     with open(LOG, "a", newline="", encoding="utf-8") as handle:
         writer = csv.writer(handle)
         if is_new:
-            writer.writerow(["time_utc", "cex", "chain", "symbol", "direction", "net_usd"])
+            writer.writerow(["time_utc", "cex", "chain", "symbol", "direction", "net_usd", "size_usd"])
         writer.writerows(rows)
 
     if rows:
