@@ -44,6 +44,12 @@ class OrderbookQualityTests(unittest.TestCase):
         self.assertTrue(result["ok"])
         self.assertEqual(result["age_ms"], 2000)
 
+    def test_far_future_timestamp_is_rejected(self):
+        self.book["timestamp"] = 1_700_000_010_000
+        result = scan._inspect_book_snapshot(self.book, max_age_ms=5000, now_ms=1_700_000_000_000)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["reason"], "future_orderbook_timestamp")
+
 
 if __name__ == "__main__":
     unittest.main()
