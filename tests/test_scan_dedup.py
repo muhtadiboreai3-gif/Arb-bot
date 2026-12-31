@@ -63,10 +63,11 @@ class ScanDeduplicationTests(unittest.TestCase):
             state_path = Path(directory) / "alerts_state.json"
             first = scan.asset_alert_key("ABC", "base", "0x" + "a" * 40)
             second = scan.asset_alert_key("ABC", "bsc", "0x" + "a" * 40)
+            now = scan.time.time()
             state = {
                 "sent": {
-                    first: {"ts": 1000, "net": 0.20, "symbol": "ABC"},
-                    second: {"ts": 1001, "net": 0.25, "symbol": "ABC"},
+                    first: {"ts": now, "net": 0.20, "symbol": "ABC"},
+                    second: {"ts": now + 1, "net": 0.25, "symbol": "ABC"},
                 },
                 "cursor": 7,
             }
