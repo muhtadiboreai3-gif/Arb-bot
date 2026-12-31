@@ -366,8 +366,11 @@ def cex_cex_candidates(exchanges, prices):
 
 
 def confirm_cex_cex(exchanges, prices):
-    """Confirm with both order books, buying a quote budget and selling the same base quantity."""
+    """Confirm both books independently at each configured PAPER size."""
     confirmed, books = [], {}
+    sizes = agent.EVALUATION_SIZES
+    if not sizes:
+        return confirmed
     for candidate in cex_cex_candidates(exchanges, prices):
         buy_name, sell_name, symbol = candidate["buy_ex"], candidate["sell_ex"], candidate["symbol"]
         try:
@@ -375,23 +378,24 @@ def confirm_cex_cex(exchanges, prices):
                 key = (name, symbol)
                 if key not in books:
                     books[key] = exchanges[name].fetch_order_book(symbol, limit=20)
-            bought = _buy_book_fill(books[(buy_name, symbol)].get("asks"), CEX_CEX_SIZE_USD)
-            if not bought:
-                continue
-            quantity, spent = bought
-            proceeds = _sell_book_fill(books[(sell_name, symbol)].get("bids"), quantity)
-            if proceeds is None:
-                continue
             buy_fee = _market_taker_fee(exchanges[buy_name], symbol)
             sell_fee = _market_taker_fee(exchanges[sell_name], symbol)
-            net_usd = proceeds * (1 - sell_fee) - spent * (1 + buy_fee)
-            net_pct = net_usd / (spent * (1 + buy_fee)) * 100.0
-            if net_pct >= MIN_CEX_ARB_PCT:
-                confirmed.append({
-                    **candidate, "net_usd": net_usd, "net_pct": net_pct,
-                    "spent_usd": spent, "proceeds_usd": proceeds,
-                    "suspicious": (net_pct > MAX_PLAUSIBLE_CEX_NET_PCT or net_usd > MAX_PLAUSIBLE_NET_USD),
-                })
+            for size in sizes:
+                bought = _buy_book_fill(books[(buy_name, symbol)].get("asks"), size)
+                if not bought:
+                    continue
+                quantity, spent = bought
+                proceeds = _sell_book_fill(books[(sell_name, symbol)].get("bids"), quantity)
+                if proceeds is None:
+                    continue
+                net_usd = proceeds * (1 - sell_fee) - spent * (1 + buy_fee)
+                net_pct = net_usd / (spent * (1 + buy_fee)) * 100.0
+                if net_pct >= MIN_CEX_ARB_PCT:
+                    confirmed.append({
+                        **candidate, "net_usd": net_usd, "net_pct": net_pct,
+                        "spent_usd": spent, "proceeds_usd": proceeds, "size_usd": size,
+                        "suspicious": (net_pct > MAX_PLAUSIBLE_CEX_NET_PCT or net_usd > MAX_PLAUSIBLE_NET_USD),
+                    })
         except Exception as exc:
             print(f"CEX-CEX confirmation skipped {symbol} {buy_name}->{sell_name}: {type(exc).__name__}")
     return sorted(confirmed, key=lambda row: row["net_pct"], reverse=True)
