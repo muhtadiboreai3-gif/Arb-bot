@@ -24,8 +24,8 @@ This file records public research references used to improve Arb-bot. It is not 
 | OpenOcean | https://docs.openocean.finance/ | Independent multi-chain route quote comparison | Quote endpoint only; no swap/transaction/signing endpoints |
 | 1inch | https://business.1inch.com/portal/documentation/apis/swap/classic-swap/methods/v6.1/1/quote/method/get | Implemented optional unsigned `/quote` comparison via `ONEINCH_API_KEY`; exact token and amount validation | Never call `/swap`; API key and plan/rate limits apply |
 | 0x | https://docs.0x.org/docs/introduction/quickstart/swap-tokens-with-0x-swap-api | Implemented optional indicative `/price` comparison via `ZEROX_API_KEY`; exact token and amount validation | `/price` is indicative, not a guaranteed fill; never call `/quote` or submit payloads |
-| Odos | https://docs.odos.xyz/ | EVM route quote comparison | Quote-only |
-| ParaSwap / Velora | https://developers.velora.xyz/ | EVM route quote comparison | Quote-only |
+| Odos | https://docs.odos.xyz/ | Implemented optional `/sor/quote/v2` route quote | Quote-only; `ODOS_ENABLED=1`; never call assemble/transaction endpoints |
+| ParaSwap / Velora | https://www.velora.xyz/docs/api-reference/market/prices | Implemented optional `/prices` route quote | Quote-only; `VELORA_ENABLED=1`; never call transaction/build endpoints |
 | GoPlus | https://docs.gopluslabs.io/ | Token security signals | Risk signal only; not proof of safety |
 | Honeypot.is | https://docs.honeypot.is/ | Buy/sell simulation and honeypot checks | Chain/token coverage varies |
 | TokenSniffer | https://tokensniffer.com/ | Contract risk research | API access may require a plan/key |
@@ -79,7 +79,7 @@ This file records public research references used to improve Arb-bot. It is not 
 
 ## Current repository integration notes
 
-The repository already contains CoinCarp discovery, optional Genesis discovery, Birdeye trending-token discovery, GoPlus/Honeypot/TokenSniffer security checks, KyberSwap and Jupiter quote paths, optional OpenOcean quote comparison, and optional 1inch `/quote` plus 0x `/price` read-only comparisons. These enrich discovery and cross-checking; they do not bypass exact-contract, Spot-market, depth, cost and risk checks. Verify provider plans and response schemas against current official documentation before enabling new endpoints.
+The repository already contains CoinCarp discovery, optional Genesis discovery, Birdeye trending-token discovery, GoPlus/Honeypot/TokenSniffer security checks, KyberSwap and Jupiter quote paths, optional OpenOcean quote comparison, and optional 1inch `/quote`, 0x `/price`, Odos `/sor/quote/v2`, and Velora `/prices` read-only comparisons. These enrich discovery and cross-checking; they do not bypass exact-contract, Spot-market, depth, cost and risk checks. Verify provider plans and response schemas against current official documentation before enabling new endpoints.
 
 ## Not implemented merely by being listed here
 
