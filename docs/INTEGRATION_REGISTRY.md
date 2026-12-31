@@ -41,13 +41,13 @@ python -c "from integration_registry import integration_report; import json; pri
 
 ## موصلات عروض الأسعار المضافة
 
-- Odos: طلب POST إلى `/sor/quote/v2` مع chainId وعناوين الرموز ومقدار الإدخال؛ لا يُطلب `assemble` ولا calldata. تفعيل اختياري عبر `ODOS_ENABLED=1` (معطّل افتراضياً).
+- Odos: غير مفعّل؛ أعلنت الشركة إيقاف التطبيق وكل خدماتها نهائياً في 30 يوليو 2026. أزيل موصلها من مسار الأسعار حتى لا يعتمد الماسح على API متوقف.
 - Velora: طلب GET إلى `/prices` مع network وsrc/dest decimals وamount؛ لا يُطلب transaction/build. تفعيل اختياري عبر `VELORA_ENABLED=1` (معطّل افتراضياً).
 - لا تعتبر هذه الأسعار تعبئة مؤكدة؛ يجب استمرار فحوص دفتر الأوامر والعمق والرسوم والغاز والانزلاق والتحديث.
 
 ## مراجع بحث وليست تكاملات تشغيلية
 
-Hummingbot، P2P.Army، SpreadScan، DexCexRadar، VoltArb، ElizaOS، Olas/Autonolas، Virtuals، Griffain، Wayfinder، SuperBots، Pionex، Cryptohopper، HaasOnline، Bitsgap، 3Commas ومشاريع GitHub المذكورة في `RESEARCH_SOURCES.md`.
+Odos (متوقف)، Hummingbot، P2P.Army، SpreadScan، DexCexRadar، VoltArb، ElizaOS، Olas/Autonolas، Virtuals، Griffain، Wayfinder، SuperBots، Pionex، Cryptohopper، HaasOnline، Bitsgap، 3Commas ومشاريع GitHub المذكورة في `RESEARCH_SOURCES.md`.
 
 لا ننسخ قواعد بيانات خاصة أو نكشط خدمات خلف تسجيل دخول، ولا ندمج runtimes قادرة على التداول. أي موصل جديد يحتاج توثيق API رسمي، schema ثابتاً، حدود معدل، اختبارات mock، وفحص ترخيص/أمان قبل تفعيله.
 
