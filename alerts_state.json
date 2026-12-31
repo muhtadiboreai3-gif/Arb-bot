@@ -316,8 +316,8 @@
       "symbol": "TLOS/USDT"
     },
     "ASSET|ANTFUN": {
-      "ts": 1798748749.6103,
-      "net": 10.7986,
+      "ts": 1798759574.208891,
+      "net": 7.2586,
       "symbol": "ANTFUN"
     },
     "ASSET|OBT": {
@@ -326,8 +326,8 @@
       "symbol": "OBT"
     },
     "ASSET|SNDKB": {
-      "ts": 1798744407.2981877,
-      "net": 34.8377,
+      "ts": 1798759574.208891,
+      "net": 34.8604,
       "symbol": "SNDKB"
     },
     "ASSET|PLAI": {
@@ -371,8 +371,8 @@
       "symbol": "NODE"
     },
     "ASSET|SHOPINX": {
-      "ts": 1798753292.1350086,
-      "net": 0.113,
+      "ts": 1798759574.208891,
+      "net": 0.3782,
       "symbol": "SHOPINX"
     },
     "ASSET|ORAI": {
@@ -621,8 +621,8 @@
       "symbol": "SIREN"
     },
     "ASSET|JELLYJELLY": {
-      "ts": 1798757895.738604,
-      "net": 0.1182641790540142,
+      "ts": 1798759574.208891,
+      "net": 0.2083463023579739,
       "symbol": "JELLYJELLY"
     },
     "ASSET|PTB": {
@@ -1191,8 +1191,8 @@
       "symbol": "GWEI"
     },
     "ASSET|KORUB": {
-      "ts": 1798733578.5371222,
-      "net": 0.119,
+      "ts": 1798759574.208891,
+      "net": 0.1067,
       "symbol": "KORUB"
     },
     "ASSET|CELR": {
@@ -1314,6 +1314,11 @@
       "ts": 1798753292.1350086,
       "net": 0.06300384615384758,
       "symbol": "GRT"
+    },
+    "ASSET|GRVT": {
+      "ts": 1798759574.208891,
+      "net": 0.05227849465247392,
+      "symbol": "GRVT"
     }
   },
   "cursor": 152
