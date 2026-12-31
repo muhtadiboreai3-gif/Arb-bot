@@ -119,9 +119,10 @@ jobs:
           ADDITIONAL_CHAINS: ""
           EXCHANGES: "bingx,binance,bybit,okx,kucoin,lbank,kraken,coinbase,bitget,mexc,htx"
           QUOTE_CURRENCIES: ${{ vars.QUOTE_CURRENCIES }}
-          TRADE_SIZE: "10"
+          TRADE_MODE: ${{ vars.TRADE_MODE || 'AUTO' }}
+          TRADE_SIZE: ${{ vars.TRADE_SIZE || '10' }}
           SCAN_CEXES: "bingx,binance,bybit,okx,kucoin,lbank,kraken,coinbase,bitget,mexc,htx"
-          CEX_CEX_SIZE_USD: "10"
+          CEX_CEX_SIZE_USD: ${{ vars.TRADE_SIZE || '10' }}
           MIN_CEX_ARB_PCT: "1"
           DEFAULT_CEX_FEE_PCT: ${{ vars.DEFAULT_CEX_FEE_PCT }}
           BINGX_FEE_PCT: ${{ vars.BINGX_FEE_PCT }}
