@@ -70,6 +70,7 @@ class CexCexPaperTests(unittest.TestCase):
         message, pending = scan.format_cex_sections(rows, [], {}, 1000)
         self.assertEqual(len(pending), 1)
         self.assertIn("شراء c", message)
+        self.assertIn("حداثة الدفتر: شراء=unknown، بيع=unknown", message)
         self.assertNotIn("شراء a", message)
 
     def test_global_best_net_usd_route_wins_across_dex_and_cex(self):
