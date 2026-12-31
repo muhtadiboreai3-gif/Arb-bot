@@ -38,7 +38,7 @@ This file records public research references used to improve Arb-bot. It is not 
 - DexCexRadar: https://dexcexradar.com/arbitrage/ — CEX/DEX discovery reference; verify live availability and API access independently.
 - VoltArb: https://voltarb.com/ — spread/route research reference; treat displayed examples as estimates unless independently verified.
 - ArbitrageScanner: https://arbitragescanner.io/ — commercial signal service; no private feed assumed or scraped.
-- Genesis Arbitrage: https://genesisvolatility.ai/ — research reference; no API assumed without official credentials/docs.
+- Genesis Arbitrage: https://genesisarbitrage.com/en/api/docs — research reference; no API assumed without official credentials/docs.
 - Crypto Spread: https://crypto-spread.com/en/ — comparison/reference source.
 - Hummingbot: https://hummingbot.org/ and https://skills.hummingbot.org/skill/find-arbitrage-opps — open-source connector and cross-venue price-comparison methodology. Do not import its execution capabilities into this PAPER-only project.
 - BJF Crypto Arbitrage Scanner and CexDexSpreadScanner Telegram: community/reference projects only; verify repository ownership, maintenance, licensing and public API before integration.
@@ -53,7 +53,7 @@ This file records public research references used to improve Arb-bot. It is not 
 ## Open-source projects to inspect (do not copy code without license review)
 
 - https://github.com/KVasquesMoviaUTN/cex-dex-arbitrage-challenge
-- https://github.com/ericeric/DexCex_bot
+- https://github.com/ericeric0101/DexCex_bot
 - https://github.com/LinUxTo5re/all_in_one_code_4_all_exchanges-cex-dex
 - https://github.com/arbincept/bsc-arbitrage-scanner
 - https://github.com/almienava/crypto-arbitrage-scanner
@@ -70,6 +70,16 @@ This file records public research references used to improve Arb-bot. It is not 
 7. For pre-funded arbitrage, record that inventory must already exist on both venues and include rebalancing cost in the economic result.
 8. Re-quote after a short delay and record whether the opportunity survived.
 9. Report estimated net percentage and net USD separately, plus data age, quote sources and rejection reasons.
+
+## Video and research case studies
+
+- Kaiko CEX-DEX case study: https://www.kaiko.com/resources/developing-and-backtesting-dex-cex-crypto-arbitrage-trading-strategies — reports a historical backtest of 19 trades over 28 days and an 8.5% return on $200,000 deployed. The authors warn about competition, slippage, gas and execution assumptions; this is not a forecast or proof of current profitability.
+- VoltArb product walkthrough: https://www.youtube.com/watch?v=YGtm5-3Jwc8 — publisher demonstration includes futures material; only Spot order-book/depth/fee/transfer-check methodology is relevant here.
+- ArbitrageScanner walkthrough: https://www.youtube.com/watch?v=jXRlasU3OPI — product tutorial and publisher-reported client cases; not independent verification of returns.
+
+## Current repository integration notes
+
+The repository already contains CoinCarp discovery, optional Genesis discovery, Birdeye trending-token discovery, GoPlus/Honeypot/TokenSniffer security checks, KyberSwap and Jupiter quote paths, and optional OpenOcean quote comparison. These enrich discovery and cross-checking; they do not bypass exact-contract, Spot-market, depth, cost and risk checks. Verify provider plans and response schemas against current official documentation before enabling new endpoints.
 
 ## Not implemented merely by being listed here
 
