@@ -824,8 +824,14 @@ def cex_cex_candidates(books: dict[str, dict], limit: int | None = None) -> list
                     "buy_exchange": buy_exchange, "sell_exchange": sell_exchange,
                     "buy_pair": buy_pair, "sell_pair": sell_pair,
                     "ticker_net_pct": net,
+                    # Watchlist changes ordering only; it never bypasses the
+                    # net-profit threshold or the later order-book/transfer checks.
+                    "watchlist_priority": 1 if symbol in CEX_CEX_WATCHLIST or base_symbol in CEX_CEX_WATCHLIST else 0,
                 })
-    candidates.sort(key=lambda row: row["ticker_net_pct"], reverse=True)
+    candidates.sort(
+        key=lambda row: (row["watchlist_priority"], row["ticker_net_pct"]),
+        reverse=True,
+    )
     return candidates[:max(1, limit or CEX_CEX_MAX_PAIRS)]
 
 
