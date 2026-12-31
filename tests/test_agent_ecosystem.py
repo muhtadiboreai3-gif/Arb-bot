@@ -19,6 +19,14 @@ class AgentEcosystemTests(unittest.TestCase):
         self.assertEqual(set(report["exchange_agent_kits"]), {"okx"})
         self.assertIn("gate", report["disabled_exchanges"])
 
+    def test_ai_advisory_is_openai_compatible_and_never_executes(self):
+        report = integration_report([])
+        advisory = report["ai_advisory"]
+        self.assertEqual(advisory["mode"], "openai_compatible_advisory_only")
+        self.assertEqual(len(advisory["roles"]), 9)
+        self.assertFalse(advisory["can_change_profit_or_eligibility"])
+        self.assertFalse(advisory["can_execute_trades"])
+
     def test_frameworks_and_products_are_catalogued_not_claimed_connected(self):
         report = integration_report([])
         self.assertEqual(report["agent_frameworks"]["elizaos"]["mode"], "external_framework_not_embedded")
