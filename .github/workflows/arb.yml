@@ -117,9 +117,9 @@ jobs:
           CHAIN_CONFIG_JSON: ${{ vars.CHAIN_CONFIG_JSON }}
           CHAINS: ${{ vars.CHAINS }}
           ADDITIONAL_CHAINS: ""
-          EXCHANGES: ${{ vars.EXCHANGES }}
+          EXCHANGES: "bingx,binance,bybit,okx,kucoin,lbank,kraken,coinbase,bitget,mexc,htx"
           QUOTE_CURRENCIES: ${{ vars.QUOTE_CURRENCIES }}
-          TRADE_SIZE: ${{ vars.TRADE_SIZE }}
+          TRADE_SIZE: "10"
           DEFAULT_CEX_FEE_PCT: ${{ vars.DEFAULT_CEX_FEE_PCT }}
           BINGX_FEE_PCT: ${{ vars.BINGX_FEE_PCT }}
           BINANCE_FEE_PCT: ${{ vars.BINANCE_FEE_PCT }}
@@ -133,7 +133,8 @@ jobs:
           SLIPPAGE_PCT: ${{ vars.SLIPPAGE_PCT }}
           EXTRA_COST_USDT: ${{ vars.EXTRA_COST_USDT }}
           GAS_ETHEREUM_MULT: ${{ vars.GAS_ETHEREUM_MULT }}
-          MIN_NET_PCT: "0"
+          MIN_NET_PCT: "1"
+          CEX_CEX_MIN_NET_PCT: "1"
           MAX_SPREAD_PCT: ${{ vars.MAX_SPREAD_PCT }}
           MIN_LIQUIDITY_USD: "0"
           MIN_DEX_VOLUME_24H: "0"
