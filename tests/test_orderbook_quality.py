@@ -7,11 +7,19 @@ class OrderbookQualityTests(unittest.TestCase):
     def setUp(self):
         self.book = {"bids": [[9.9, 5.0], [9.8, 8.0]], "asks": [[10.0, 4.0], [10.1, 9.0]]}
 
-    def test_valid_book_without_timestamp_is_explicitly_unknown(self):
-        result = scan._inspect_book_snapshot(self.book, now_ms=1_700_000_000_000)
-        self.assertTrue(result["ok"])
+    def test_book_without_timestamp_is_not_confirmed_by_default(self):
+        with patch.dict("os.environ", {"ORDERBOOK_ALLOW_UNKNOWN_TIMESTAMP": "0"}):
+            result = scan._inspect_book_snapshot(self.book, now_ms=1_700_000_000_000)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["reason"], "orderbook_timestamp_missing")
         self.assertEqual(result["freshness"], "unknown")
         self.assertIsNone(result["age_ms"])
+
+    def test_timestampless_book_can_be_opted_in_for_monitoring(self):
+        with patch.dict("os.environ", {"ORDERBOOK_ALLOW_UNKNOWN_TIMESTAMP": "1"}):
+            result = scan._inspect_book_snapshot(self.book, now_ms=1_700_000_000_000)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["freshness"], "unknown")
 
     def test_fresh_timestamped_book_passes(self):
         self.book["timestamp"] = 1_700_000_000_000
