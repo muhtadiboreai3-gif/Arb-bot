@@ -264,12 +264,11 @@ def select_best_routes_per_asset(dex_rows, cex_rows):
     return dex_winners, cex_winners, suppressed, dust
 
 
-def should_notify(key,net_usd,sent,now_ts):
+def should_notify(key,net_usd,sent,now_ts,legacy_key=None):
     prev=sent.get(key)
-    # Migrate old ticker-only state conservatively during the first contract-keyed run.
-    if not isinstance(prev,dict) and key.startswith("TOKEN|"):
-        legacy_symbol = key.rsplit("|", 1)[-1].upper()
-        prev=sent.get("ASSET|"+legacy_symbol)
+    # Old ticker-only state is consulted only as a temporary migration fallback.
+    if not isinstance(prev,dict) and legacy_key:
+        prev=sent.get(legacy_key)
     if not isinstance(prev,dict): return True
     try: elapsed=now_ts-float(prev.get("ts",0)); prev_net=float(prev.get("net",0))
     except (TypeError,ValueError): return True
@@ -650,7 +649,7 @@ def main():
         asset=str(row[3]).strip().upper()
         net_usd=float(row[5])
         alert_key=route_asset_identity(row)
-        if not should_notify(alert_key,net_usd,sent,now_ts):
+        if not should_notify(alert_key,net_usd,sent,now_ts,legacy_key=asset_alert_key(asset)):
             suppressed += 1
             continue
         pending[alert_key]={"ts":now_ts,"net":net_usd,"symbol":asset,"chain":str(row[2]).lower(),"contract":str(row[6]).lower()}
