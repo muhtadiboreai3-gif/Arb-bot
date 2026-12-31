@@ -39,9 +39,17 @@ class IntegrationRegistryTests(unittest.TestCase):
             self.assertEqual(configured["status"], "configured_not_connectivity_tested")
 
     def test_research_projects_are_not_misrepresented_as_integrated(self):
-        for key in ("hummingbot", "odos", "velora", "p2p_army",
+        for key in ("hummingbot", "p2p_army",
                     "spreadscan", "dexcexradar", "voltarb"):
             self.assertEqual(integration_status(key, {})["status"], "research_only")
+
+    def test_odos_and_velora_are_implemented_but_opt_in(self):
+        for provider, switch in (("odos", "ODOS_ENABLED"), ("velora", "VELORA_ENABLED")):
+            status = integration_status(provider, {})
+            self.assertEqual(status["status"], "key_required")
+            self.assertIn(switch, status["missing_env"])
+            configured = integration_status(provider, {switch: "1"})
+            self.assertEqual(configured["status"], "configured_not_connectivity_tested")
 
     def test_gate_is_disabled_and_never_reenabled(self):
         self.assertTrue({"gate", "gateio", "gate.io"}.issubset(DISABLED_EXCHANGES))
