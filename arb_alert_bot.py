@@ -30,7 +30,7 @@ from paper_observer import observe_scan, pending_symbols
 from announcement_monitor import fetch_official_announcements
 from openocean_quotes import parse_openocean_quote, supported_openocean_chain
 from evm_quote_providers import chain_id_for, parse_1inch_quote, parse_zeroex_price
-from odos_velora_quotes import parse_odos_quote, parse_velora_price
+from velora_quotes import chain_id_for as velora_chain_id, parse_velora_price
 import market_ws
 try:
     import ccxt
@@ -199,7 +199,6 @@ JUPITER_KEY = env("JUPITER_API_KEY", "")
 OPENOCEAN_ENABLED = env("OPENOCEAN_ENABLED", "0") == "1"
 ONEINCH_API_KEY = env("ONEINCH_API_KEY", "")
 ZEROX_API_KEY = env("ZEROX_API_KEY", "")
-ODOS_ENABLED = env("ODOS_ENABLED", "0") == "1"
 VELORA_ENABLED = env("VELORA_ENABLED", "0") == "1"
 BIRDEYE_KEY = env("BIRDEYE_API_KEY", "").strip()
 ARBITRAGESCANNER_KEY = env("ARBITRAGESCANNER_API_KEY", "").strip()
@@ -245,7 +244,7 @@ class Limiter:
 
 LIMITER_DEX, LIMITER_CG, LIMITER_KYBER, LIMITER_JUPITER = Limiter(4.5), Limiter(.4), Limiter(2.5), Limiter(.45)
 LIMITER_1INCH, LIMITER_ZEROX = Limiter(1.0), Limiter(1.0)
-LIMITER_ODOS, LIMITER_VELORA = Limiter(1.0), Limiter(1.0)
+LIMITER_VELORA = Limiter(1.0)
 LIMITER_DEX_DISCOVERY = Limiter(.8)
 LIMITER_GECKOTERMINAL = Limiter(6.1)
 LIMITER_BIRDEYE = Limiter(1.05)
@@ -2232,31 +2231,11 @@ def zeroex_price(chain: str, token_in: str, token_out: str, amount: int) -> tupl
     return parse_zeroex_price(data, token_in, token_out, amount)
 
 
-def odos_quote(chain: str, token_in: str, token_out: str, amount: int) -> tuple[int, float]:
-    """Odos quote-only endpoint; do not call assemble or transaction endpoints."""
-    if not ODOS_ENABLED or amount <= 0:
-        raise ValueError("Odos quote is disabled or amount is invalid")
-    chain_id = chain_id_for(chain)
-    LIMITER_ODOS.wait()
-    data = http_json(
-        "POST", "https://api.odos.xyz/sor/quote/v2",
-        json={
-            "chainId": chain_id,
-            "inputTokens": [{"tokenAddress": token_in, "amount": str(amount)}],
-            "outputTokens": [{"tokenAddress": token_out, "proportion": 1}],
-            "slippageLimitPercent": 1.0,
-        },
-        headers={"Accept": "application/json", "Content-Type": "application/json", "User-Agent": "arb-alert/5.0"},
-        timeout=25,
-    )
-    return parse_odos_quote(data, amount, token_in, token_out)
-
-
 def velora_quote(chain: str, token_in: str, token_out: str, amount: int) -> tuple[int, float]:
     """Velora /prices market endpoint only; never call transaction/build endpoints."""
     if not VELORA_ENABLED or amount <= 0:
         raise ValueError("Velora quote is disabled or amount is invalid")
-    network = chain_id_for(chain)
+    network = velora_chain_id(chain)
     src_decimals = token_decimals(chain, token_in)
     dst_decimals = token_decimals(chain, token_out)
     LIMITER_VELORA.wait()
@@ -2295,11 +2274,6 @@ def evm_quote(chain: str, token_in: str, token_out: str, amount: int) -> tuple[i
             quotes.append(zeroex_price(chain, token_in, token_out, amount))
         except Exception as exc:
             print(f"0x price unavailable ({type(exc).__name__})", file=sys.stderr)
-    if ODOS_ENABLED:
-        try:
-            quotes.append(odos_quote(chain, token_in, token_out, amount))
-        except Exception as exc:
-            print(f"Odos quote unavailable ({type(exc).__name__})", file=sys.stderr)
     if VELORA_ENABLED:
         try:
             quotes.append(velora_quote(chain, token_in, token_out, amount))
