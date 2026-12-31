@@ -189,10 +189,25 @@ def normalize_asset_symbol(value):
     return re.sub(r"[^A-Z0-9._-]", "", base)
 
 
-def asset_alert_key(symbol):
-    """One cooldown identity per reported asset, shared by all Spot route types."""
+def asset_alert_key(symbol, chain=None, contract=None):
+    """Stable asset identity: chain+contract for CEX-DEX; ticker fallback for CEX-only."""
     base = normalize_asset_symbol(symbol)
-    return f"ASSET|{base}" if base else ""
+    if not base:
+        return ""
+    network = str(chain or "").strip().lower()
+    address = str(contract or "").strip().lower()
+    if network and ADDRESS_RE.fullmatch(address):
+        return f"TOKEN|{network}|{address}"
+    return f"ASSET|{base}"
+
+
+def route_asset_identity(row):
+    """Return the strongest identity available for a confirmed CEX-DEX row."""
+    try:
+        symbol, chain, contract = row[3], row[2], row[6]
+    except (IndexError, TypeError):
+        return asset_alert_key("")
+    return asset_alert_key(symbol, chain, contract)
 
 
 def select_best_routes_per_asset(dex_rows, cex_rows):
@@ -203,7 +218,7 @@ def select_best_routes_per_asset(dex_rows, cex_rows):
 
     for row in dex_rows:
         try:
-            asset = normalize_asset_symbol(row[3])
+            asset = route_asset_identity(row)
             net_usd = float(row[5])
         except (IndexError, TypeError, ValueError, OverflowError):
             suppressed += 1
@@ -242,25 +257,19 @@ def select_best_routes_per_asset(dex_rows, cex_rows):
 
     dex_winners = []
     cex_winners = []
-    for asset in sorted(set(best_dex) | set(best_cex)):
-        dex_row = best_dex.get(asset)
-        cex_row = best_cex.get(asset)
-        if dex_row is not None and cex_row is not None:
-            if float(dex_row[5]) >= float(cex_row.get("net_usd", 0)):
-                dex_winners.append(dex_row)
-                suppressed += 1
-            else:
-                cex_winners.append(cex_row)
-                suppressed += 1
-        elif dex_row is not None:
-            dex_winners.append(dex_row)
-        else:
-            cex_winners.append(cex_row)
+    # DEX assets use chain+contract; CEX-only assets use normalized ticker.
+    # Different contracts sharing a ticker must never be collapsed together.
+    dex_winners = list(best_dex.values())
+    cex_winners = list(best_cex.values())
     return dex_winners, cex_winners, suppressed, dust
 
 
 def should_notify(key,net_usd,sent,now_ts):
     prev=sent.get(key)
+    # Migrate old ticker-only state conservatively during the first contract-keyed run.
+    if not isinstance(prev,dict) and key.startswith("TOKEN|"):
+        legacy_symbol = key.rsplit("|", 1)[-1].upper()
+        prev=sent.get("ASSET|"+legacy_symbol)
     if not isinstance(prev,dict): return True
     try: elapsed=now_ts-float(prev.get("ts",0)); prev_net=float(prev.get("net",0))
     except (TypeError,ValueError): return True
@@ -640,11 +649,11 @@ def main():
     for row in sorted(dex_winners,key=lambda item:-float(item[5])):
         asset=str(row[3]).strip().upper()
         net_usd=float(row[5])
-        alert_key=asset_alert_key(asset)
+        alert_key=route_asset_identity(row)
         if not should_notify(alert_key,net_usd,sent,now_ts):
             suppressed += 1
             continue
-        pending[alert_key]={"ts":now_ts,"net":net_usd,"symbol":asset}
+        pending[alert_key]={"ts":now_ts,"net":net_usd,"symbol":asset,"chain":str(row[2]).lower(),"contract":str(row[6]).lower()}
         (suspicious if net_usd>MAX_PLAUSIBLE_NET_USD else fresh).append(row)
 
     message = _make_report(tokens, found, checked, failed, rows, issues, fresh, suspicious, suppressed, dust)
