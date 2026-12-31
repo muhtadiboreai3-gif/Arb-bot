@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-30T13:41:59+00:00",
+  "updated_at": "2026-12-31T11:46:57+00:00",
   "markets": [
     "1INCH-USDT",
     "2Z-USDT",
@@ -281,6 +281,7 @@
     "MMT-USDT",
     "MNSRY-USDT",
     "MNT-USDT",
+    "MNTX-USDT",
     "MOG-USDT",
     "MONAD-USDT",
     "MOODENGSOL-USDT",
@@ -310,6 +311,7 @@
     "NVDAX-USDT",
     "NXPC-USDT",
     "O-USDT",
+    "OCN-USDT",
     "OG-USDT",
     "OKB-USDT",
     "OMI-USDT",
@@ -510,6 +512,7 @@
   "announcements": [
     "08ff3f2061d63cb16794c398",
     "0dbaef797d7f8a929f1bab46",
+    "1e7cac9ec2b846e9ef5ae89a",
     "21a6f7405eeb53a8d589f699",
     "290077df9e6c772f496d4e9c",
     "29e4b1799ca2e53dd9aeff0e",
