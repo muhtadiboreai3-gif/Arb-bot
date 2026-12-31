@@ -211,7 +211,7 @@ def route_asset_identity(row):
 
 
 def select_best_routes_per_asset(dex_rows, cex_rows):
-    """Choose exactly one highest-net-USD confirmed Spot route per normalized symbol."""
+    """Keep the best CEX-DEX route per chain+contract and CEX-CEX route per ticker."""
     best_dex = {}
     best_cex = {}
     suppressed = dust = 0
