@@ -1,0 +1,50 @@
+# سجل التكاملات وحالة الاتصال
+
+هذا السجل يفرق بين **كود موجود فعلاً** و**موفر يحتاج مفتاحاً** و**مرجع بحث فقط**. وجود الاسم هنا لا يعني أن الحساب متصل أو أن الخدمة جرى اختبار اتصالها. يمكن استخراج تقرير آلي عبر:
+
+```bash
+python -c "from integration_registry import integration_report; import json; print(json.dumps(integration_report(), ensure_ascii=False, indent=2))"
+```
+
+## القواعد الثابتة
+
+- Spot فقط، PAPER/قراءة فقط.
+- لا أوامر شراء أو بيع، لا مفاتيح تداول، لا توقيع محفظة ولا تحويلات.
+- لا تُستخدم بيانات أي مزود خارجي كإثبات فرصة؛ تمر كل المرشحات عبر مطابقة الأصل، دفتر أوامر/عمق، رسوم، انزلاق، غاز وحداثة البيانات.
+- Gate مستبعدة.
+- مفاتيح API تُحفظ في GitHub Actions Secrets أو متغيرات بيئة VPS، ولا تُكتب في ملفات الكود أو Git.
+
+## موجود في المستودع
+
+- CCXT لأسواق Spot العامة؛ BingX listings watcher؛ مراقبة إعلانات OKX وBybit.
+- CoinGecko وDEXScreener وGeckoTerminal.
+- GoPlus وHoneypot.is وTokenSniffer (قد يتطلب مفتاحاً).
+- KyberSwap وOpenOcean وJupiter quote paths.
+- CoinCarp discovery وBirdeye discovery (Birdeye يتطلب مفتاحاً عند تفعيل مساره).
+- LBank public adapter وWebSocket market-data infrastructure.
+- AI reviewers الحالية استشارية فقط؛ لا تستطيع تعديل حساب الربح أو السماح بالتنفيذ.
+
+## موفرون اختياريون / مفاتيح
+
+| الموفر | متغير البيئة المقترح | الحالة |
+|---|---|---|
+| Birdeye | `BIRDEYE_API_KEY` | يتطلب مفتاحاً؛ وجود المفتاح لا يثبت الاتصال |
+| TokenSniffer | `TOKENSNIFFER_API_KEY` | يتطلب مفتاحاً/خطة حسب المنتج |
+| Genesis Arbitrage | `GENESIS_API_KEY` | يحتاج اعتماد API رسمي وتأكيد schema |
+| ArbitrageScanner | `ARBITRAGESCANNER_API_KEY` | منتج تجاري؛ لا نفترض وجود API ضمن الاشتراك |
+| 1inch | `ONEINCH_API_KEY` | موصل quote يحتاج مراجعة/اختبار مستقل |
+| 0x | `ZEROX_API_KEY` | موصل quote يحتاج مراجعة/اختبار مستقل |
+
+## مراجع بحث وليست تكاملات تشغيلية
+
+Hummingbot، P2P.Army، SpreadScan، DexCexRadar، VoltArb، Odos، ParaSwap/Velora، ElizaOS، Olas/Autonolas، Virtuals، Griffain، Wayfinder، SuperBots، Pionex، Cryptohopper، HaasOnline، Bitsgap، 3Commas ومشاريع GitHub المذكورة في `RESEARCH_SOURCES.md`.
+
+لا ننسخ قواعد بيانات خاصة أو نكشط خدمات خلف تسجيل دخول، ولا ندمج runtimes قادرة على التداول. أي موصل جديد يحتاج توثيق API رسمي، schema ثابتاً، حدود معدل، اختبارات mock، وفحص ترخيص/أمان قبل تفعيله.
+
+## الشبكات
+
+توجد تغطية EVM/Solana متفاوتة حسب كل مزود. لا تعني إضافة اسم شبكة أنها مدعومة على كل منصة أو مزود. Tron وTON وSui تبقى غير مؤكدة حتى يتوفر quote route عام موثق، ومطابقة أصل، واختبارات. لا نعلن مساراً مؤكداً لمجرد العثور على عقد أو سعر.
+
+## ما الذي لا يفعله هذا السجل؟
+
+لا يشغّل المسح، ولا يتصل بمزود خارجي، ولا يرسل Telegram. حالة `configured_not_connectivity_tested` تعني فقط أن متغير المفتاح موجود، وليس أن المفتاح صالح أو أن API متاح.
