@@ -22,7 +22,7 @@ python -c "from integration_registry import integration_report; import json; pri
 - KyberSwap وOpenOcean وJupiter quote paths.
 - CoinCarp discovery وBirdeye discovery (Birdeye يتطلب مفتاحاً عند تفعيل مساره).
 - LBank public adapter وWebSocket market-data infrastructure.
-- AI reviewers الحالية استشارية فقط؛ لا تستطيع تعديل حساب الربح أو السماح بالتنفيذ.
+- تسعة AI reviewers استشارية؛ يمكن توصيل كل دور بعنوان API ومفتاح ونموذج OpenAI-compatible مستقلين. لا تستطيع تعديل حساب الربح أو أهلية الفرصة أو التنفيذ. راجع `AI_AGENT_ADVISORY_SETUP.md`.
 
 ## موفرون اختياريون / مفاتيح
 
@@ -35,10 +35,14 @@ python -c "from integration_registry import integration_report; import json; pri
 | 1inch | `ONEINCH_API_KEY` | موصل /quote للقراءة فقط موجود؛ يتطلب مفتاحاً واختبار اتصال منفصلاً |
 | 0x | `ZEROX_API_KEY` | موصل /price التقديري للقراءة فقط موجود؛ يتطلب مفتاحاً واختبار اتصال منفصلاً |
 
+## إعداد وكلاء الذكاء الاصطناعي
+
+توجد تسعة أدوار مراجعة في `ai_review.py`، مع إعداد اختياري لكل دور عبر `AI_<ROLE>_API_URL` و`AI_<ROLE>_API_KEY` و`AI_<ROLE>_MODEL`، وخيار OpenRouter مشترك. هذا لا يدمج runtimes خارجية مثل ElizaOS أو Olas أو Virtuals؛ تلك الأطر لا تُحمّل في ماسح PAPER لأنها قد تتطلب صلاحيات مستقلة. التفاصيل في `AI_AGENT_ADVISORY_SETUP.md`.
+
 ## موصلات عروض الأسعار المضافة
 
-- Odos: طلب POST إلى `/sor/quote/v2` مع chainId وعناوين الرموز ومقدار الإدخال؛ لا يُطلب `assemble` ولا calldata. تفعيل اختياري عبر `ODOS_ENABLED=1`.
-- Velora: طلب GET إلى `/prices` مع network وsrc/dest decimals وamount؛ لا يُطلب transaction/build. تفعيل اختياري عبر `VELORA_ENABLED=1`.
+- Odos: طلب POST إلى `/sor/quote/v2` مع chainId وعناوين الرموز ومقدار الإدخال؛ لا يُطلب `assemble` ولا calldata. تفعيل اختياري عبر `ODOS_ENABLED=1` (معطّل افتراضياً).
+- Velora: طلب GET إلى `/prices` مع network وsrc/dest decimals وamount؛ لا يُطلب transaction/build. تفعيل اختياري عبر `VELORA_ENABLED=1` (معطّل افتراضياً).
 - لا تعتبر هذه الأسعار تعبئة مؤكدة؛ يجب استمرار فحوص دفتر الأوامر والعمق والرسوم والغاز والانزلاق والتحديث.
 
 ## مراجع بحث وليست تكاملات تشغيلية
