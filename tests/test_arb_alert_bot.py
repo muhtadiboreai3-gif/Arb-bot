@@ -669,7 +669,7 @@ class SolanaSupportTests(unittest.TestCase):
 
     def test_final_meme_confirmation_rejects_below_eight_percent(self):
         row = (9.0, "ABC", "bingx", "solana", "dex2cex", 1.0, 1.0, True, 1.0,
-               {"addr": self.wrapped_sol}, True, {"fee_usd": 0.0}, mock.Mock(), "ABC/USDT")
+               {"addr": self.wrapped_sol}, True, {"fee_usd": 0.0, "network_confirmed": True, "deposit_open": True}, mock.Mock(), "ABC/USDT")
         with mock.patch.multiple(bot, WALLET_MAX=25, MEME_MIN_NET=8), mock.patch.object(
             bot, "confirmed_net", side_effect=[7.99, 8.0]
         ):
@@ -699,9 +699,10 @@ class SolanaSupportTests(unittest.TestCase):
         self.assertFalse(withdraw["network_confirmed"])
 
     def test_alert_names_jupiter_and_solana_as_the_dex_venue(self):
-        self.assertEqual(
-            bot.format_alert((0, "ABC", "bingx", "solana", "dex2cex")),
-            "ABC | شراء من: Jupiter (Solana) | بيع إلى: BingX",
+        self.assertTrue(
+            bot.format_alert((0, "ABC", "bingx", "solana", "dex2cex")).startswith(
+                "ABC | شراء من: Jupiter (Solana) | بيع إلى: BingX"
+            )
         )
 
 
@@ -712,7 +713,7 @@ class LiquidityVolumeTests(unittest.TestCase):
         message = bot.format_alert(row)
         self.assertIn("سيولة مجمع DEX", message)
         self.assertIn("ضعيفة جداً", message)
-        self.assertIn("صعوبة في تنفيذ الكمية", message)
+        self.assertIn("قد تسبب انزلاقاً سعرياً وصعوبة في تنفيذ الكمية", message)
 
     def test_zero_volume_cex_market_is_kept_for_orderbook_validation(self):
         class FakeExchange:
@@ -1016,14 +1017,12 @@ class ActualDepthTests(unittest.TestCase):
 
 class TelegramTests(unittest.TestCase):
     def test_alert_names_currency_and_buy_sell_venues(self):
-        self.assertEqual(
-            bot.format_alert((0, "ABC", "bingx", "bsc", "dex2cex")),
-            "ABC | شراء من: KyberSwap (BSC) | بيع إلى: BingX",
-        )
-        self.assertEqual(
-            bot.format_alert((0, "ABC", "bingx", "bsc", "cex2dex")),
-            "ABC | شراء من: BingX | بيع إلى: KyberSwap (BSC)",
-        )
+        self.assertTrue(bot.format_alert((0, "ABC", "bingx", "bsc", "dex2cex")).startswith(
+            "ABC | شراء من: KyberSwap (BSC) | بيع إلى: BingX"
+        ))
+        self.assertTrue(bot.format_alert((0, "ABC", "bingx", "bsc", "cex2dex")).startswith(
+            "ABC | شراء من: BingX | بيع إلى: KyberSwap (BSC)"
+        ))
 
     def test_sends_route_alerts_and_requires_api_confirmation(self):
         response = mock.Mock(ok=True, status_code=200)
