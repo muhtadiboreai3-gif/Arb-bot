@@ -6,6 +6,7 @@ on:
     paths:
       - "scan.py"
       - "agent.py"
+      - "arb_alert_bot.py"
       - "new_listings_watcher.py"
       - ".github/workflows/paper-agent.yml"
       - "tests/**"
