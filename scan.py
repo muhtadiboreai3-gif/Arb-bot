@@ -365,6 +365,52 @@ def cex_cex_candidates(exchanges, prices):
     return candidates[:CEX_CEX_MAX_PAIRS]
 
 
+
+def _inspect_book_snapshot(book, max_age_ms=12000, now_ms=None):
+    """Validate order-book integrity and reject stale timestamped snapshots.
+
+    Some exchanges omit CCXT order-book timestamps. Those snapshots remain
+    usable only with an explicit freshness_unknown label; a known stale book
+    or malformed/crossed book is always rejected.
+    """
+    if not isinstance(book, dict):
+        return {"ok": False, "reason": "book_missing", "freshness": "unknown"}
+    bids, asks = book.get("bids"), book.get("asks")
+    if not isinstance(bids, list) or not isinstance(asks, list) or not bids or not asks:
+        return {"ok": False, "reason": "book_side_missing", "freshness": "unknown"}
+    try:
+        best_bid = float(bids[0][0])
+        best_ask = float(asks[0][0])
+        if not (best_bid > 0 and best_ask > 0):
+            raise ValueError("non-positive top price")
+        if best_bid > best_ask:
+            return {"ok": False, "reason": "crossed_book", "freshness": "unknown"}
+        for side in (bids, asks):
+            for level in side:
+                if not isinstance(level, (list, tuple)) or len(level) < 2:
+                    return {"ok": False, "reason": "malformed_level", "freshness": "unknown"}
+                if float(level[0]) <= 0 or float(level[1]) <= 0:
+                    return {"ok": False, "reason": "invalid_level", "freshness": "unknown"}
+    except (TypeError, ValueError, IndexError, OverflowError):
+        return {"ok": False, "reason": "invalid_top_of_book", "freshness": "unknown"}
+    stamp = book.get("timestamp")
+    if stamp is None:
+        return {"ok": True, "reason": "", "freshness": "unknown", "age_ms": None}
+    try:
+        stamp = float(stamp)
+        if stamp <= 0:
+            raise ValueError("invalid timestamp")
+        # CCXT timestamps are milliseconds; tolerate seconds from custom adapters.
+        if stamp < 100000000000:
+            stamp *= 1000
+        current = float(now_ms if now_ms is not None else time.time() * 1000)
+        age = max(0.0, current - stamp)
+    except (TypeError, ValueError, OverflowError):
+        return {"ok": False, "reason": "invalid_timestamp", "freshness": "unknown"}
+    if age > max(1, int(max_age_ms)):
+        return {"ok": False, "reason": "stale_orderbook", "freshness": "stale", "age_ms": age}
+    return {"ok": True, "reason": "", "freshness": "fresh", "age_ms": age}
+
 def confirm_cex_cex(exchanges, prices):
     """Confirm both books independently at each configured PAPER size."""
     confirmed, books = [], {}
@@ -378,6 +424,13 @@ def confirm_cex_cex(exchanges, prices):
                 key = (name, symbol)
                 if key not in books:
                     books[key] = exchanges[name].fetch_order_book(symbol, limit=20)
+            max_age_ms = int(os.getenv("ORDERBOOK_MAX_AGE_MS", "12000"))
+            buy_quality = _inspect_book_snapshot(books[(buy_name, symbol)], max_age_ms=max_age_ms)
+            sell_quality = _inspect_book_snapshot(books[(sell_name, symbol)], max_age_ms=max_age_ms)
+            if not buy_quality["ok"] or not sell_quality["ok"]:
+                reason = buy_quality.get("reason") if not buy_quality["ok"] else sell_quality.get("reason")
+                print(f"CEX-CEX orderbook rejected {symbol} {buy_name}->{sell_name}: {reason}")
+                continue
             buy_fee = _market_taker_fee(exchanges[buy_name], symbol)
             sell_fee = _market_taker_fee(exchanges[sell_name], symbol)
             for size in sizes:
