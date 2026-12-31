@@ -824,8 +824,16 @@ def cex_cex_candidates(books: dict[str, dict], limit: int | None = None) -> list
                     "buy_exchange": buy_exchange, "sell_exchange": sell_exchange,
                     "buy_pair": buy_pair, "sell_pair": sell_pair,
                     "ticker_net_pct": net,
+                    # A watchlist is a ranking hint only. Eligibility and the
+                    # net-profit filter above remain mandatory for every asset.
+                    "watchlist_priority": int(
+                        symbol in CEX_CEX_WATCHLIST or base_symbol in CEX_CEX_WATCHLIST
+                    ),
                 })
-    candidates.sort(key=lambda row: row["ticker_net_pct"], reverse=True)
+    candidates.sort(
+        key=lambda row: (row["watchlist_priority"], row["ticker_net_pct"]),
+        reverse=True,
+    )
     return candidates[:max(1, limit or CEX_CEX_MAX_PAIRS)]
 
 
