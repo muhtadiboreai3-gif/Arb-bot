@@ -30,6 +30,14 @@ class IntegrationRegistryTests(unittest.TestCase):
         configured = integration_status("birdeye", {"BIRDEYE_API_KEY": "placeholder"})
         self.assertEqual(configured["status"], "configured_not_connectivity_tested")
 
+    def test_optional_quote_adapters_require_keys_and_are_not_claimed_connected(self):
+        for provider, key in (("oneinch", "ONEINCH_API_KEY"), ("zeroex", "ZEROX_API_KEY")):
+            status = integration_status(provider, {})
+            self.assertEqual(status["status"], "key_required")
+            self.assertIn(key, status["missing_env"])
+            configured = integration_status(provider, {key: "placeholder"})
+            self.assertEqual(configured["status"], "configured_not_connectivity_tested")
+
     def test_research_projects_are_not_misrepresented_as_integrated(self):
         for key in ("hummingbot", "odos", "velora", "p2p_army",
                     "spreadscan", "dexcexradar", "voltarb"):
