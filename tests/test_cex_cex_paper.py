@@ -49,8 +49,9 @@ class CexCexPaperTests(unittest.TestCase):
         ma = {"X/USDT": {"spot": True, "active": True, "taker": 0.001}}
         mb = {"X/USDT": {"spot": True, "active": True, "taker": 0.002}}
         ex = {"a": exchange("a", ma), "b": exchange("b", mb)}
-        ex["a"].fetch_order_book = Mock(return_value={"asks": [[10, 20]], "bids": [[9.9, 20]]})
-        ex["b"].fetch_order_book = Mock(return_value={"asks": [[10.6, 20]], "bids": [[10.5, 20]]})
+        stamp = int(__import__("time").time() * 1000)
+        ex["a"].fetch_order_book = Mock(return_value={"timestamp": stamp, "asks": [[10, 20]], "bids": [[9.9, 20]]})
+        ex["b"].fetch_order_book = Mock(return_value={"timestamp": stamp, "asks": [[10.6, 20]], "bids": [[10.5, 20]]})
         prices = {"a": {"X/USDT": {"bid": 9.9, "ask": 10}},
                   "b": {"X/USDT": {"bid": 10.5, "ask": 10.6}}}
         rows = scan.confirm_cex_cex(ex, prices)
