@@ -371,6 +371,23 @@ class CoinCarpTests(unittest.TestCase):
         self.assertNotEqual(first_cursor, state["coincarp_cache"]["detail_cursor"])
         self.assertEqual(set(state["coincarp_cache"]["details"]), {"aaa", "bbb"})
 
+    def test_unpriced_watch_only_asset_gets_contract_lookup_without_cex_listing(self):
+        now = time.time()
+        address = "0x" + "3" * 40
+        state = {"coincarp_cache": {
+            "assets": [{"slug": "moontools", "symbol": "MOONS",
+                        "url": "https://www.coincarp.com/currencies/moontools/"}],
+            "details": {}, "fetched_at": now,
+        }}
+        detail = f'<h2><small class="nameSymbol">MOONS</small></h2><a class="contracts-link">BNB Chain(BEP20): {address}</a><span data-copy-text="{address}"></span>'
+        with mock.patch.multiple(bot, COINCARP_ENABLED=True, CG_READY=True,
+                                 CG_SYMBOLS={"MOONS"}, COINCARP_MAX_DETAIL_FETCHES=1), \
+             mock.patch.object(bot, "fetch_coincarp_html", return_value=detail) as fetch:
+            symbols, addresses = bot.load_coincarp(state, set())
+        self.assertEqual(symbols, {"MOONS"})
+        self.assertEqual(addresses, {"MOONS": {"bsc": [address.lower()]}})
+        fetch.assert_called_once()
+
     def test_full_ranking_keeps_assets_with_no_price_market_cap_or_volume(self):
         document = """
         <table id="coinlistTable">
