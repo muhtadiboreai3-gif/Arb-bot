@@ -43,13 +43,13 @@ class IntegrationRegistryTests(unittest.TestCase):
                     "spreadscan", "dexcexradar", "voltarb"):
             self.assertEqual(integration_status(key, {})["status"], "research_only")
 
-    def test_odos_and_velora_are_implemented_but_opt_in(self):
-        for provider, switch in (("odos", "ODOS_ENABLED"), ("velora", "VELORA_ENABLED")):
-            status = integration_status(provider, {})
-            self.assertEqual(status["status"], "disabled_by_default")
-            self.assertIn(switch, status["missing_env"])
-            configured = integration_status(provider, {switch: "1"})
-            self.assertEqual(configured["status"], "configured_not_connectivity_tested")
+    def test_odos_is_marked_retired_and_velora_is_opt_in(self):
+        self.assertEqual(integration_status("odos", {})["status"], "retired")
+        status = integration_status("velora", {})
+        self.assertEqual(status["status"], "disabled_by_default")
+        self.assertIn("VELORA_ENABLED", status["missing_env"])
+        configured = integration_status("velora", {"VELORA_ENABLED": "1"})
+        self.assertEqual(configured["status"], "configured_not_connectivity_tested")
 
     def test_gate_is_disabled_and_never_reenabled(self):
         self.assertTrue({"gate", "gateio", "gate.io"}.issubset(DISABLED_EXCHANGES))
