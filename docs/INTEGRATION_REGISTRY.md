@@ -32,8 +32,8 @@ python -c "from integration_registry import integration_report; import json; pri
 | TokenSniffer | `TOKENSNIFFER_API_KEY` | يتطلب مفتاحاً/خطة حسب المنتج |
 | Genesis Arbitrage | `GENESIS_API_KEY` | يحتاج اعتماد API رسمي وتأكيد schema |
 | ArbitrageScanner | `ARBITRAGESCANNER_API_KEY` | منتج تجاري؛ لا نفترض وجود API ضمن الاشتراك |
-| 1inch | `ONEINCH_API_KEY` | موصل quote يحتاج مراجعة/اختبار مستقل |
-| 0x | `ZEROX_API_KEY` | موصل quote يحتاج مراجعة/اختبار مستقل |
+| 1inch | `ONEINCH_API_KEY` | موصل /quote للقراءة فقط موجود؛ يتطلب مفتاحاً واختبار اتصال منفصلاً |
+| 0x | `ZEROX_API_KEY` | موصل /price التقديري للقراءة فقط موجود؛ يتطلب مفتاحاً واختبار اتصال منفصلاً |
 
 ## مراجع بحث وليست تكاملات تشغيلية
 
@@ -43,7 +43,7 @@ Hummingbot، P2P.Army، SpreadScan، DexCexRadar، VoltArb، Odos، ParaSwap/Vel
 
 ## الشبكات
 
-توجد تغطية EVM/Solana متفاوتة حسب كل مزود. لا تعني إضافة اسم شبكة أنها مدعومة على كل منصة أو مزود. Tron وTON وSui تبقى غير مؤكدة حتى يتوفر quote route عام موثق، ومطابقة أصل، واختبارات. لا نعلن مساراً مؤكداً لمجرد العثور على عقد أو سعر.
+توجد تغطية EVM/Solana متفاوتة حسب كل مزود. لا تعني إضافة اسم شبكة أنها مدعومة على كل منصة أو مزود. Tron وTON وSui تبقى غير مؤكدة حتى يتوفر quote route عام موثق، ومطابقة أصل، واختبارات. لا نعلن مساراً مؤكداً لمجرد العثور على عقد أو سعر. أُضيفت مقارنة 1inch و0x عبر endpoints غير تنفيذية فقط؛ 0x /price سعر إرشادي وليس تعبئة مؤكدة.
 
 ## ما الذي لا يفعله هذا السجل؟
 
