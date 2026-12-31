@@ -9,16 +9,18 @@ import time
 
 import requests
 
-SIZE_USD = 5.0
-MIN_NET_USD = 0.0
+SIZE_USD = max(1.0, float(os.getenv("TRADE_SIZE", "10")))
+MIN_NET_PCT = max(0.0, float(os.getenv("MIN_NET_PCT", "1.0")))
+MIN_NET_USD = max(float(os.getenv("MIN_NET_USD", "0.10")), SIZE_USD * MIN_NET_PCT / 100.0)
 REBALANCE_USD = 0.05
 MAX_ROUNDTRIP_LOSS = 0.10
 DEFAULT_CEX_FEES = {
     "bingx": 0.001, "lbank": 0.001, "binance": 0.001, "bybit": 0.001,
     "okx": 0.001, "kucoin": 0.001, "kraken": 0.0026, "coinbase": 0.006,
+    "bitget": 0.001, "mexc": 0.001, "htx": 0.002,
 }
 _DISABLED_CEXES = {"gate", "gateio", "gate.io"}
-_enabled_cexes = [x.strip().lower() for x in os.getenv("SCAN_CEXES", ",".join(DEFAULT_CEX_FEES)).split(",") if x.strip()]
+_enabled_cexes = [x.strip().lower() for x in os.getenv("SCAN_CEXES", os.getenv("EXCHANGES", ",".join(DEFAULT_CEX_FEES))).split(",") if x.strip()]
 CEXES = {name: DEFAULT_CEX_FEES[name] for name in _enabled_cexes
          if name in DEFAULT_CEX_FEES and name not in _DISABLED_CEXES} or dict(DEFAULT_CEX_FEES)
 LOG = "paper_trades.csv"
