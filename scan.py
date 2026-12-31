@@ -369,9 +369,9 @@ def cex_cex_candidates(exchanges, prices):
 def _inspect_book_snapshot(book, max_age_ms=12000, now_ms=None):
     """Validate order-book integrity and reject stale timestamped snapshots.
 
-    Some exchanges omit CCXT order-book timestamps. Those snapshots remain
-    usable only with an explicit freshness_unknown label; a known stale book
-    or malformed/crossed book is always rejected.
+    A missing timestamp is not proof of freshness. It is rejected from the
+    confirmed CEX-CEX path by default; operators may explicitly opt into
+    timestamp-less books for monitoring with ORDERBOOK_ALLOW_UNKNOWN_TIMESTAMP=1.
     """
     if not isinstance(book, dict):
         return {"ok": False, "reason": "book_missing", "freshness": "unknown"}
@@ -395,7 +395,12 @@ def _inspect_book_snapshot(book, max_age_ms=12000, now_ms=None):
         return {"ok": False, "reason": "invalid_top_of_book", "freshness": "unknown"}
     stamp = book.get("timestamp")
     if stamp is None:
-        return {"ok": True, "reason": "", "freshness": "unknown", "age_ms": None}
+        allow_unknown = os.getenv("ORDERBOOK_ALLOW_UNKNOWN_TIMESTAMP", "0").strip() == "1"
+        return {
+            "ok": allow_unknown,
+            "reason": "" if allow_unknown else "orderbook_timestamp_missing",
+            "freshness": "unknown", "age_ms": None,
+        }
     try:
         stamp = float(stamp)
         if stamp <= 0:
