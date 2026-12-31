@@ -46,7 +46,7 @@ class IntegrationRegistryTests(unittest.TestCase):
     def test_odos_and_velora_are_implemented_but_opt_in(self):
         for provider, switch in (("odos", "ODOS_ENABLED"), ("velora", "VELORA_ENABLED")):
             status = integration_status(provider, {})
-            self.assertEqual(status["status"], "key_required")
+            self.assertEqual(status["status"], "disabled_by_default")
             self.assertIn(switch, status["missing_env"])
             configured = integration_status(provider, {switch: "1"})
             self.assertEqual(configured["status"], "configured_not_connectivity_tested")
