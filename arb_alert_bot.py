@@ -29,6 +29,7 @@ from sqlite_ledger import record_scan, record_opportunity, record_paper_trade, p
 from paper_observer import observe_scan, pending_symbols
 from announcement_monitor import fetch_official_announcements
 from openocean_quotes import parse_openocean_quote, supported_openocean_chain
+from evm_quote_providers import chain_id_for, parse_1inch_quote, parse_zeroex_price
 import market_ws
 try:
     import ccxt
@@ -195,6 +196,8 @@ KYBER_BASE = env("KYBER_API_BASE", "https://aggregator-api.kyberswap.com").rstri
 JUPITER_BASE = env("JUPITER_API_BASE", "https://api.jup.ag/swap/v2").rstrip("/")
 JUPITER_KEY = env("JUPITER_API_KEY", "")
 OPENOCEAN_ENABLED = env("OPENOCEAN_ENABLED", "0") == "1"
+ONEINCH_API_KEY = env("ONEINCH_API_KEY", "")
+ZEROX_API_KEY = env("ZEROX_API_KEY", "")
 BIRDEYE_KEY = env("BIRDEYE_API_KEY", "").strip()
 ARBITRAGESCANNER_KEY = env("ARBITRAGESCANNER_API_KEY", "").strip()
 ARBITRAGESCANNER_BASE = "https://b2b.api.arbitragescanner.io/api/screener-v3/v1"
@@ -238,6 +241,7 @@ class Limiter:
         if delay: time.sleep(delay)
 
 LIMITER_DEX, LIMITER_CG, LIMITER_KYBER, LIMITER_JUPITER = Limiter(4.5), Limiter(.4), Limiter(2.5), Limiter(.45)
+LIMITER_1INCH, LIMITER_ZEROX = Limiter(1.0), Limiter(1.0)
 LIMITER_DEX_DISCOVERY = Limiter(.8)
 LIMITER_GECKOTERMINAL = Limiter(6.1)
 LIMITER_BIRDEYE = Limiter(1.05)
@@ -2191,8 +2195,41 @@ def openocean_quote(chain: str, token_in: str, token_out: str, amount: int) -> t
     return parse_openocean_quote(data, amount)
 
 
+def oneinch_quote(chain: str, token_in: str, token_out: str, amount: int) -> tuple[int, float]:
+    """Use 1inch's unsigned /quote endpoint only; never call /swap."""
+    if not ONEINCH_API_KEY or amount <= 0:
+        raise ValueError("1inch API key is missing or amount is invalid")
+    chain_id = chain_id_for(chain)
+    LIMITER_1INCH.wait()
+    data = http_json(
+        "GET", f"https://api.1inch.com/swap/v6.1/{chain_id}/quote",
+        params={"src": token_in, "dst": token_out, "amount": str(amount), "includeGas": "true"},
+        headers={"Authorization": f"Bearer {ONEINCH_API_KEY}", "Accept": "application/json"},
+        timeout=25,
+    )
+    return parse_1inch_quote(data, token_in, token_out, amount)
+
+
+def zeroex_price(chain: str, token_in: str, token_out: str, amount: int) -> tuple[int, float]:
+    """Use 0x indicative /price only; never request /quote or transaction data."""
+    if not ZEROX_API_KEY or amount <= 0:
+        raise ValueError("0x API key is missing or amount is invalid")
+    chain_id = chain_id_for(chain)
+    LIMITER_ZEROX.wait()
+    data = http_json(
+        "GET", "https://api.0x.org/swap/allowance-holder/price",
+        params={
+            "chainId": str(chain_id), "sellToken": token_in,
+            "buyToken": token_out, "sellAmount": str(amount),
+        },
+        headers={"0x-api-key": ZEROX_API_KEY, "0x-version": "v2", "Accept": "application/json"},
+        timeout=25,
+    )
+    return parse_zeroex_price(data, token_in, token_out, amount)
+
+
 def evm_quote(chain: str, token_in: str, token_out: str, amount: int) -> tuple[int, float]:
-    """Compare quote-only providers and return the highest validated output."""
+    """Compare validated read-only quotes; each provider is optional and isolated."""
     quotes = []
     try:
         quotes.append(kyber_quote(chain, token_in, token_out, amount))
@@ -2203,6 +2240,16 @@ def evm_quote(chain: str, token_in: str, token_out: str, amount: int) -> tuple[i
             quotes.append(openocean_quote(chain, token_in, token_out, amount))
         except Exception as exc:
             print(f"OpenOcean quote unavailable ({type(exc).__name__})", file=sys.stderr)
+    if ONEINCH_API_KEY:
+        try:
+            quotes.append(oneinch_quote(chain, token_in, token_out, amount))
+        except Exception as exc:
+            print(f"1inch quote unavailable ({type(exc).__name__})", file=sys.stderr)
+    if ZEROX_API_KEY:
+        try:
+            quotes.append(zeroex_price(chain, token_in, token_out, amount))
+        except Exception as exc:
+            print(f"0x price unavailable ({type(exc).__name__})", file=sys.stderr)
     if not quotes:
         raise ValueError("no validated EVM DEX quote provider available")
     return max(quotes, key=lambda item: item[0])
