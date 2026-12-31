@@ -58,6 +58,25 @@ class ScanDeduplicationTests(unittest.TestCase):
             self.assertFalse(scan.should_notify(key, 0.21, sent, 2000))
             self.assertTrue(scan.should_notify(key, 0.30, sent, 2000))
 
+    def test_contract_alert_state_survives_save_and_reload(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state_path = Path(directory) / "alerts_state.json"
+            first = scan.asset_alert_key("ABC", "base", "0x" + "a" * 40)
+            second = scan.asset_alert_key("ABC", "bsc", "0x" + "a" * 40)
+            state = {
+                "sent": {
+                    first: {"ts": 1000, "net": 0.20, "symbol": "ABC"},
+                    second: {"ts": 1001, "net": 0.25, "symbol": "ABC"},
+                },
+                "cursor": 7,
+            }
+            with patch.object(scan, "STATE", state_path):
+                scan.save_state(state)
+                loaded = scan.load_state()
+            self.assertIn(first, loaded["sent"])
+            self.assertIn(second, loaded["sent"])
+            self.assertEqual(loaded["cursor"], 7)
+
     def test_legacy_ticker_state_is_used_only_as_migration_fallback(self):
         key = scan.asset_alert_key("ABC", "base", "0x" + "a" * 40)
         sent = {"ASSET|ABC": {"ts": 1000, "net": 0.20}}
