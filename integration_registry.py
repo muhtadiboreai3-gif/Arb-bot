@@ -30,7 +30,7 @@ INTEGRATIONS: dict[str, dict[str, Any]] = {
     "genesis": {"name": "Genesis Arbitrage candidate feed", "status": "optional_key", "module": "external_source_utils.py", "key_env": ("GENESIS_API_KEY",), "kind": "candidate_feed"},
     "oneinch": {"name": "1inch read-only quote comparison", "status": "optional_key", "module": "arb_alert_bot.py", "key_env": ("ONEINCH_API_KEY",), "kind": "dex_quote"},
     "zeroex": {"name": "0x read-only indicative price", "status": "optional_key", "module": "arb_alert_bot.py", "key_env": ("ZEROX_API_KEY",), "kind": "dex_quote"},
-    "odos": {"name": "Odos unsigned quote comparison", "status": "implemented", "module": "arb_alert_bot.py", "key_env": (), "enable_env": "ODOS_ENABLED", "kind": "dex_quote"},
+    "odos": {"name": "Odos retired API", "status": "retired", "module": "", "key_env": (), "kind": "dex_quote"},
     "velora": {"name": "Velora /prices read-only comparison", "status": "implemented", "module": "arb_alert_bot.py", "key_env": (), "enable_env": "VELORA_ENABLED", "kind": "dex_quote"},
     "hummingbot": {"name": "Hummingbot connector methodology", "status": "research_only", "module": "", "key_env": (), "kind": "research"},
     "arbitragescanner": {"name": "ArbitrageScanner signals", "status": "external_product", "module": "", "key_env": ("ARBITRAGESCANNER_API_KEY",), "kind": "candidate_feed"},
