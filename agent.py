@@ -9,9 +9,14 @@ import time
 
 import requests
 
-SIZE_USD = max(1.0, float(os.getenv("TRADE_SIZE", "10")))
+from trade_config import TRADE_MODE, EVALUATION_SIZES, configured_size
+
+SIZE_USD = EVALUATION_SIZES[-1] if EVALUATION_SIZES else 0.0
 MIN_NET_PCT = max(0.0, float(os.getenv("MIN_NET_PCT", "1.0")))
-MIN_NET_USD = max(float(os.getenv("MIN_NET_USD", "0.10")), SIZE_USD * MIN_NET_PCT / 100.0)
+MIN_NET_USD = max(float(os.getenv("MIN_NET_USD", "0.10")), SIZE_USD * MIN_NET_PCT / 100.0) if SIZE_USD else float(os.getenv("MIN_NET_USD", "0.10"))
+
+def minimum_net_usd(size):
+    return max(float(os.getenv("MIN_NET_USD", "0.10")), float(size) * MIN_NET_PCT / 100.0)
 REBALANCE_USD = 0.05
 MAX_ROUNDTRIP_LOSS = 0.10
 DEFAULT_CEX_FEES = {
@@ -22,7 +27,7 @@ DEFAULT_CEX_FEES = {
 _DISABLED_CEXES = {"gate", "gateio", "gate.io"}
 _enabled_cexes = [x.strip().lower() for x in os.getenv("SCAN_CEXES", os.getenv("EXCHANGES", ",".join(DEFAULT_CEX_FEES))).split(",") if x.strip()]
 CEXES = {name: DEFAULT_CEX_FEES[name] for name in _enabled_cexes
-         if name in DEFAULT_CEX_FEES and name not in _DISABLED_CEXES} or dict(DEFAULT_CEX_FEES)
+         if name in DEFAULT_CEX_FEES and name not in _DISABLED_CEXES}
 LOG = "paper_trades.csv"
 STABLE = {
     "bsc": ("0x55d398326f99059fF775485246999027B3197955", 18),
@@ -149,6 +154,9 @@ def main():
     import ccxt
 
     rows, errors = [], []
+    if TRADE_MODE == "MONITOR":
+        print("MONITOR mode: market discovery only; no simulated capital or net-profit claims.")
+        return
     for name, fee in CEXES.items():
         try:
             exchange_class = getattr(ccxt, name)
@@ -164,10 +172,11 @@ def main():
                 if market_symbol not in exchange.markets:
                     raise ValueError("spot market unavailable")
                 book = exchange.fetch_order_book(market_symbol, limit=20)
-                for direction, net in evaluate(book, fee, chain, contract, decimals):
-                    if net > MIN_NET_USD:
+                for size in EVALUATION_SIZES:
+                    for direction, net in evaluate(book, fee, chain, contract, decimals, size=size):
+                        if net > minimum_net_usd(size):
                         timestamp = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
-                        rows.append([timestamp, name, chain, symbol, direction, round(net, 4)])
+                        rows.append([timestamp, name, chain, symbol, direction, round(net, 4), size])
             except Exception as exc:
                 errors.append(f"{name} {symbol}: {type(exc).__name__}")
             time.sleep(0.3)
@@ -181,7 +190,7 @@ def main():
 
     if rows:
         telegram("🧪 PAPER AGENT — محاكاة فقط، لا توجد صفقات حقيقية أو تحويلات\n" + "\n".join(
-            f"{row[3]} | {row[2]} | {row[1]} | {row[4]} | صافي تقديري: ${row[5]:.4f}"
+            f"{row[3]} | {row[2]} | {row[1]} | {row[4]} | رأس المال: ${row[6]:.2f} | صافي تقديري: ${row[5]:.4f}"
             for row in rows
         ))
     print(f"paper-agent opportunities={len(rows)} errors={errors}")
