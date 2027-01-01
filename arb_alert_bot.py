@@ -183,9 +183,12 @@ BIRDEYE_CACHE_TTL = max(300, envf("BIRDEYE_CACHE_TTL_SECONDS", 1200))
 BIRDEYE_CHAIN_IDS = {"solana":"solana","base":"base","bsc":"bsc","ethereum":"ethereum","polygon":"polygon","arbitrum":"arbitrum","optimism":"optimism","avalanche":"avalanche"}
 COINCARP_ENABLED = env("COINCARP_DISCOVERY", "1") == "1"
 COINCARP_LIST_PAGES = (
+    # Full CoinCarp ranking: includes assets whose price, market cap and volume are "--".
+    "https://www.coincarp.com/",
     "https://www.coincarp.com/gainers-losers/",
     "https://www.coincarp.com/category/memes/",
 )
+COINCARP_RANKING_PAGES_PER_RUN = max(1, min(50, int(env("COINCARP_RANKING_PAGES_PER_RUN", 20))))
 COINCARP_CACHE_TTL = max(300, envf("COINCARP_CACHE_TTL_SECONDS", 900))
 COINCARP_DETAIL_TTL = max(3600, envf("COINCARP_DETAIL_TTL_SECONDS", 86400))
 COINCARP_MAX_DETAIL_FETCHES = max(1, min(500, int(envf("COINCARP_MAX_DETAIL_FETCHES_PER_RUN", 90))))
@@ -1349,9 +1352,9 @@ class _CoinCarpListParser(HTMLParser):
 
 
 def parse_coincarp_page_count(document: str) -> int:
-    """Return the last numbered CoinCarp meme page linked by the listing."""
+    """Return the last numbered CoinCarp page linked by a paginated listing."""
     page_numbers = [int(value) for value in re.findall(
-        r'/category/memes/pn_(\d+)\.html', document or "", re.I
+        r'(?:/category/memes)?/pn_(\d+)\.html', document or "", re.I
     )]
     # CoinCarp currently renders 100 assets per page and exposes the last page
     # in its pagination. Keep a defensive ceiling against malformed markup.
@@ -1486,6 +1489,7 @@ def load_coincarp(state: dict, cex_symbols: set[str]) -> tuple[set[str], dict[st
         successful_pages = 0
         expected_pages = 0
         meme_next_cursor: int | None = None
+        ranking_next_cursor: int | None = None
         for url in COINCARP_LIST_PAGES:
             try:
                 first_html = fetch_coincarp_html(url)
@@ -1502,6 +1506,23 @@ def load_coincarp(state: dict, cex_symbols: set[str]) -> tuple[set[str], dict[st
                     ]
                     print(
                         f"CoinCarp meme pagination: {page_count} total; "
+                        f"batch={pages[0]}-{pages[-1]} ({len(pages)} pages)",
+                        file=sys.stderr,
+                    )
+                elif url.rstrip("/") == "https://www.coincarp.com":
+                    # Crawl the complete CoinCarp ranking in bounded rotating batches.
+                    # No price/volume/market-cap field is required to retain a listing.
+                    page_count = parse_coincarp_page_count(first_html)
+                    cursor = int(num(cache.get("ranking_page_cursor")) or 1)
+                    pages, ranking_next_cursor = coincarp_page_batch(
+                        page_count, cursor, COINCARP_RANKING_PAGES_PER_RUN
+                    )
+                    page_urls = [
+                        url if page == 1 else f"https://www.coincarp.com/pn_{page}.html"
+                        for page in pages
+                    ]
+                    print(
+                        f"CoinCarp full ranking pagination: {page_count} total; "
                         f"batch={pages[0]}-{pages[-1]} ({len(pages)} pages)",
                         file=sys.stderr,
                     )
@@ -1534,9 +1555,12 @@ def load_coincarp(state: dict, cex_symbols: set[str]) -> tuple[set[str], dict[st
             if expected_pages > 0 and successful_pages == expected_pages:
                 if meme_next_cursor is not None:
                     cache["meme_page_cursor"] = meme_next_cursor
-                    if meme_next_cursor == 1:
-                        cache["fetched_at"] = now
-                else:
+                if ranking_next_cursor is not None:
+                    cache["ranking_page_cursor"] = ranking_next_cursor
+                # Mark the cache cycle complete only after each paginated source wraps.
+                meme_done = meme_next_cursor is None or meme_next_cursor == 1
+                ranking_done = ranking_next_cursor is None or ranking_next_cursor == 1
+                if meme_done and ranking_done:
                     cache["fetched_at"] = now
             cache["details"] = details
         elif old_assets:
@@ -1566,7 +1590,11 @@ def load_coincarp(state: dict, cex_symbols: set[str]) -> tuple[set[str], dict[st
         success_fresh = isinstance(cached, dict) and cached.get("ok", True) and now - num(cached.get("fetched_at")) < COINCARP_DETAIL_TTL
         failed_recently = isinstance(cached, dict) and cached.get("ok") is False and now - num(cached.get("attempted_at")) < max(COINCARP_CACHE_TTL, 3600)
         lookup_symbol = bool(item.get("lookup_symbol")) or not symbol
-        if success_fresh or failed_recently or (symbol and not candidate and not lookup_symbol):
+        # Resolve CoinCarp contracts for every CoinGecko-identified asset, not
+        # only symbols already listed on a CEX. This is essential for watch-only
+        # assets with no price, volume, market cap, or current CEX market.
+        identity_candidate = bool(symbol and symbol in CG_SYMBOLS)
+        if success_fresh or failed_recently or (symbol and not candidate and not identity_candidate and not lookup_symbol):
             continue
         if detail_requests >= COINCARP_MAX_DETAIL_FETCHES:
             deferred_detail_candidates += 1
@@ -1592,8 +1620,7 @@ def load_coincarp(state: dict, cex_symbols: set[str]) -> tuple[set[str], dict[st
     cache["assets"] = assets
     detail_candidates = {
         str(item.get("slug")): item for item in assets
-        if _coincarp_symbol(item.get("symbol")) in cex_symbols
-        and _coincarp_symbol(item.get("symbol")) in CG_SYMBOLS
+        if _coincarp_symbol(item.get("symbol")) in CG_SYMBOLS
         and item.get("slug")
     }
     addresses: dict[str, dict[str, list[str]]] = {}
@@ -1613,7 +1640,9 @@ def load_coincarp(state: dict, cex_symbols: set[str]) -> tuple[set[str], dict[st
 
     cache["details"] = details
     state["coincarp_cache"] = cache
-    print(f"CoinCarp discovery symbols={len(source_symbols)} detail pages fetched={detail_requests} detail candidates deferred={deferred_detail_candidates} CEX-matched assets={len(detail_candidates)} contracts={sum(len(v) for chains in addresses.values() for v in chains.values())}")
+    cex_matched_assets = sum(1 for item in assets if _coincarp_symbol(item.get("symbol")) in cex_symbols)
+    watch_only_assets = len(source_symbols - cex_symbols)
+    print(f"CoinCarp discovery symbols={len(source_symbols)} watch-only={watch_only_assets} CEX-matched={cex_matched_assets} CoinGecko-identified detail candidates={len(detail_candidates)} detail pages fetched={detail_requests} detail candidates deferred={deferred_detail_candidates} contracts={sum(len(v) for chains in addresses.values() for v in chains.values())}")
     return source_symbols, addresses
 
 

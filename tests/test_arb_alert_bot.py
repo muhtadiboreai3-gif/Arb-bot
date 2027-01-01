@@ -371,19 +371,48 @@ class CoinCarpTests(unittest.TestCase):
         self.assertNotEqual(first_cursor, state["coincarp_cache"]["detail_cursor"])
         self.assertEqual(set(state["coincarp_cache"]["details"]), {"aaa", "bbb"})
 
-    def test_source_resolves_gainer_names_from_asset_pages_and_keeps_low_volume_assets(self):
+    def test_unpriced_watch_only_asset_gets_contract_lookup_without_cex_listing(self):
+        now = time.time()
+        address = "0x" + "3" * 40
+        state = {"coincarp_cache": {
+            "assets": [{"slug": "moontools", "symbol": "MOONS",
+                        "url": "https://www.coincarp.com/currencies/moontools/"}],
+            "details": {}, "fetched_at": now,
+        }}
+        detail = f'<h2><small class="nameSymbol">MOONS</small></h2><a class="contracts-link">BNB Chain(BEP20): {address}</a><span data-copy-text="{address}"></span>'
+        with mock.patch.multiple(bot, COINCARP_ENABLED=True, CG_READY=True,
+                                 CG_SYMBOLS={"MOONS"}, COINCARP_MAX_DETAIL_FETCHES=1), \
+             mock.patch.object(bot, "fetch_coincarp_html", return_value=detail) as fetch:
+            symbols, addresses = bot.load_coincarp(state, set())
+        self.assertEqual(symbols, {"MOONS"})
+        self.assertEqual(addresses, {"MOONS": {"bsc": [address.lower()]}})
+        fetch.assert_called_once()
+
+    def test_full_ranking_keeps_assets_with_no_price_market_cap_or_volume(self):
+        document = """
+        <table id="coinlistTable">
+          <tr data-symbol="MOONS"><td><a href="/currencies/moontools/">640 MOONS</a></td>
+          <td>--</td><td>--</td><td>--</td></tr>
+          <tr data-symbol="ZNC"><td><a href="/currencies/zero-finance/">641 ZNC</a></td>
+          <td>--</td><td>--</td><td>--</td></tr>
+        </table>
+        """
+        records = bot.parse_coincarp_list_html(document)
+        self.assertEqual({row["symbol"] for row in records}, {"MOONS", "ZNC"})
+
+    def test_source_resolves_gainer_names_from_asset_pages_and_keeps_unpriced_ranking_assets(self):
+        ranking = '<table id="coinlistTable"><tr data-symbol="MOONS"><td><a href="/currencies/moontools/">640 MOONS</a></td><td>--</td><td>--</td></tr></table>'
         gainers = '<table id="biggestGainers"><tr><td><a href="/currencies/alpha/" title="Alpha Project">Alpha Project</a></td></tr></table>'
         memes = '<table id="coinlistTable"><tr data-symbol="LOW"><td><a href="/currencies/low-token/">Low 1 LOW</a></td><td>$3.2</td></tr></table>'
         address = "0x" + "2" * 40
         alpha_detail = "<title>Alpha Project price now, Live ALPHA price | CoinCarp</title>"
         detail = f'<a class="contracts-link">BNB Chain(BEP20): {address}<span data-copy-text="{address}"></span></a>'
         with mock.patch.multiple(bot, COINCARP_ENABLED=True, CG_READY=True, CG_SYMBOLS={"ALPHA", "LOW"}), \
-             mock.patch.object(bot, "fetch_coincarp_html", side_effect=[gainers, memes, alpha_detail, detail]) as fetch:
+             mock.patch.object(bot, "fetch_coincarp_html", side_effect=[ranking, gainers, memes, alpha_detail, detail]) as fetch:
             symbols, addresses = bot.load_coincarp({}, {"LOW"})
-        self.assertEqual(symbols, {"ALPHA", "LOW"})
+        self.assertEqual(symbols, {"ALPHA", "LOW", "MOONS"})
         self.assertEqual(addresses, {"LOW": {"bsc": [address.lower()]}})
-        self.assertEqual(fetch.call_count, 4)
-
+        self.assertEqual(fetch.call_count, 5)
 
 class ExchangeRetryTests(unittest.TestCase):
     def test_rate_limit_error_is_retried(self):

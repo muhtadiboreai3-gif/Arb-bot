@@ -19,10 +19,10 @@ MIN_REPORT_NET_USD = float(os.getenv("MIN_REPORT_NET_USD","0.10"))
 MAX_PLAUSIBLE_NET_USD = float(os.getenv("MAX_PLAUSIBLE_NET_USD",str(agent.SIZE_USD*0.50)))
 ALERT_COOLDOWN_SEC = int(os.getenv("ALERT_COOLDOWN_SEC","14400"))
 ALERT_CHANGE_PCT = float(os.getenv("ALERT_CHANGE_PCT","0.25"))
-MIN_CEX_ARB_PCT = max(0.0, float(os.getenv("MIN_CEX_ARB_PCT", "1.0")))
+MIN_CEX_ARB_PCT = max(0.0, float(os.getenv("MIN_CEX_ARB_PCT", os.getenv("CEX_CEX_MIN_NET_PCT", "1.0"))))
 MAX_PLAUSIBLE_CEX_NET_PCT = max(MIN_CEX_ARB_PCT, float(os.getenv("MAX_PLAUSIBLE_CEX_NET_PCT", "10.0")))
 MIN_CEX_QUOTE_VOL = max(0.0, float(os.getenv("MIN_CEX_QUOTE_VOL", "0")))
-CEX_CEX_SIZE_USD = max(1.0, float(os.getenv("CEX_CEX_SIZE_USD", str(agent.SIZE_USD))))
+CEX_CEX_SIZE_USD = 0.0 if agent.TRADE_MODE == "MONITOR" else (10.0 if agent.TRADE_MODE == "AUTO" else max(1.0, float(os.getenv("CEX_CEX_SIZE_USD", str(agent.SIZE_USD)))))
 CEX_CEX_MAX_PAIRS = max(1, int(os.getenv("CEX_CEX_MAX_PAIRS", "100")))
 FUNDING_ENABLED = False  # Hard lock: this repository scanner is Spot-only.
 FUNDING_MIN_ABS_PCT = max(0.0, float(os.getenv("FUNDING_MIN_ABS_PCT", "0.05")))
@@ -366,8 +366,11 @@ def cex_cex_candidates(exchanges, prices):
 
 
 def confirm_cex_cex(exchanges, prices):
-    """Confirm with both order books, buying a quote budget and selling the same base quantity."""
+    """Confirm both books independently at each configured PAPER size."""
     confirmed, books = [], {}
+    sizes = agent.EVALUATION_SIZES
+    if not sizes:
+        return confirmed
     for candidate in cex_cex_candidates(exchanges, prices):
         buy_name, sell_name, symbol = candidate["buy_ex"], candidate["sell_ex"], candidate["symbol"]
         try:
@@ -375,23 +378,24 @@ def confirm_cex_cex(exchanges, prices):
                 key = (name, symbol)
                 if key not in books:
                     books[key] = exchanges[name].fetch_order_book(symbol, limit=20)
-            bought = _buy_book_fill(books[(buy_name, symbol)].get("asks"), CEX_CEX_SIZE_USD)
-            if not bought:
-                continue
-            quantity, spent = bought
-            proceeds = _sell_book_fill(books[(sell_name, symbol)].get("bids"), quantity)
-            if proceeds is None:
-                continue
             buy_fee = _market_taker_fee(exchanges[buy_name], symbol)
             sell_fee = _market_taker_fee(exchanges[sell_name], symbol)
-            net_usd = proceeds * (1 - sell_fee) - spent * (1 + buy_fee)
-            net_pct = net_usd / (spent * (1 + buy_fee)) * 100.0
-            if net_pct >= MIN_CEX_ARB_PCT:
-                confirmed.append({
-                    **candidate, "net_usd": net_usd, "net_pct": net_pct,
-                    "spent_usd": spent, "proceeds_usd": proceeds,
-                    "suspicious": (net_pct > MAX_PLAUSIBLE_CEX_NET_PCT or net_usd > MAX_PLAUSIBLE_NET_USD),
-                })
+            for size in sizes:
+                bought = _buy_book_fill(books[(buy_name, symbol)].get("asks"), size)
+                if not bought:
+                    continue
+                quantity, spent = bought
+                proceeds = _sell_book_fill(books[(sell_name, symbol)].get("bids"), quantity)
+                if proceeds is None:
+                    continue
+                net_usd = proceeds * (1 - sell_fee) - spent * (1 + buy_fee)
+                net_pct = net_usd / (spent * (1 + buy_fee)) * 100.0
+                if net_pct >= MIN_CEX_ARB_PCT:
+                    confirmed.append({
+                        **candidate, "net_usd": net_usd, "net_pct": net_pct,
+                        "spent_usd": spent, "proceeds_usd": proceeds, "size_usd": size,
+                        "suspicious": (net_pct > MAX_PLAUSIBLE_CEX_NET_PCT or net_usd > MAX_PLAUSIBLE_NET_USD),
+                    })
         except Exception as exc:
             print(f"CEX-CEX confirmation skipped {symbol} {buy_name}->{sell_name}: {type(exc).__name__}")
     return sorted(confirmed, key=lambda row: row["net_pct"], reverse=True)
@@ -547,11 +551,14 @@ def main():
             key=(chain,address.lower())
             if key not in decimals_cache: decimals_cache[key]=decimals(chain,address)
             book=exchanges[cex].fetch_order_book(market_symbol,limit=20)
-            results=agent.evaluate(book,agent.CEXES[cex],chain,address,decimals_cache[key]); checked+=1
-            for side,net in results:
-                if net>agent.MIN_NET_USD:
-                    timestamp=dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
-                    rows.append([timestamp,cex,chain,symbol,side,round(net,4),address.lower()])
+            checked += 1
+            if agent.TRADE_MODE != "MONITOR":
+                for size in agent.EVALUATION_SIZES:
+                    results=agent.evaluate(book,agent.CEXES[cex],chain,address,decimals_cache[key],size=size)
+                    for side,net in results:
+                        if net>agent.minimum_net_usd(size):
+                            timestamp=dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+                            rows.append([timestamp,cex,chain,symbol,side,round(net,4),address.lower(),size])
         except Exception as exc:
             failed+=1; issues.append(f"{cex}/{symbol}/{chain}: {type(exc).__name__}")
             print(f"candidate failed {cex}/{symbol}/{chain}: {type(exc).__name__}")
@@ -560,7 +567,7 @@ def main():
     # Persist progress, but do not mark alert cooldowns before Telegram confirms delivery.
     save_state(state); _append_rows(rows)
     # Select the highest confirmed net-USD route per asset across both Spot strategies.
-    cex_confirmed=confirm_cex_cex(exchanges, prices)
+    cex_confirmed=[] if agent.TRADE_MODE == "MONITOR" else confirm_cex_cex(exchanges, prices)
     dex_winners, winning_cex, suppressed, dust = select_best_routes_per_asset(rows, cex_confirmed)
 
     fresh=[]; suspicious=[]; pending={}
@@ -575,6 +582,10 @@ def main():
         (suspicious if net_usd>MAX_PLAUSIBLE_NET_USD else fresh).append(row)
 
     message = _make_report(tokens, found, checked, failed, rows, issues, fresh, suspicious, suppressed, dust)
+    if agent.TRADE_MODE == "MONITOR":
+        message = "👁 وضع المراقبة فقط — لا رأس مال افتراضي ولا حساب أرباح نقدية.\n" + message
+    elif agent.TRADE_MODE == "AUTO":
+        message = "🧪 AUTO PAPER — فحص مستقل عند 5 و10 USDT؛ النتائج تقديرية.\n" + message
     cex_section, cex_pending = format_cex_sections(winning_cex, [], sent, now_ts)
     message += "\n\n" + cex_section
     pending.update(cex_pending)
