@@ -1,19 +1,9 @@
 {
   "sent": {
-    "bingx|bsc|0x4f0ed1f48beaa4797a62202a21804cadc2170d6b|DEX->CEX": {
-      "ts": 1798227981.1343875,
-      "net": 2.1407,
-      "symbol": "SHOPINX"
-    },
     "bingx|base|0x5ca35ebc4f25b042d2cae75914c7e882e631fa9a|DEX->CEX": {
       "ts": 1798230254.020166,
       "net": 0.3582,
       "symbol": "NEIROCTO"
-    },
-    "kucoin|bsc|0x6ced5c6d3f913b48d59fa07abbfe9060c409087c|DEX->CEX": {
-      "ts": 1798227981.1343875,
-      "net": 87.969,
-      "symbol": "ANTFUN"
     },
     "kucoin|bsc|0x374c5fb7979d5fdbaad2d95409e235e5cbdfd43c|CEX->DEX": {
       "ts": 1798230254.020166,
@@ -34,36 +24,6 @@
       "ts": 1798230254.020166,
       "net": 0.151897044804576,
       "symbol": "ZIL/USDT"
-    },
-    "ASSET|ZIL/USDT|KUCOIN->OKX": {
-      "ts": 1798227981.1343875,
-      "net": 0.19454052780395958,
-      "symbol": "ZIL/USDT"
-    },
-    "kucoin|bsc|0x2f714d7b9a035d4ce24af8d9b6091c07e37f43fb|DEX->CEX": {
-      "ts": 1798227981.1343875,
-      "net": 2.4582,
-      "symbol": "NODE"
-    },
-    "kucoin|bsc|0xfe2dd2d57a05f89438f3aec94eafa4070396bab0|CEX->DEX": {
-      "ts": 1798227981.1343875,
-      "net": 0.1556,
-      "symbol": "MAT"
-    },
-    "kucoin|bsc|0xf4b385849f2e817e92bffbfb9aeb48f950ff4444|DEX->CEX": {
-      "ts": 1798227981.1343875,
-      "net": 0.1103,
-      "symbol": "EGL1"
-    },
-    "ASSET|EIGEN/USDT|OKX->BINGX": {
-      "ts": 1798227981.1343875,
-      "net": 0.065602209685931,
-      "symbol": "EIGEN/USDT"
-    },
-    "ASSET|EIGEN/USDT|KUCOIN->BINGX": {
-      "ts": 1798227981.1343875,
-      "net": 0.06307350091690722,
-      "symbol": "EIGEN/USDT"
     },
     "kucoin|base|0x6cd905df2ed214b22e0d48ff17cd4200c1c6d8a3|DEX->CEX": {
       "ts": 1798230254.020166,
@@ -126,8 +86,8 @@
       "symbol": "POLS"
     },
     "ASSET|ULTIMA": {
-      "ts": 1798831037.8915489,
-      "net": 0.05301982796914739,
+      "ts": 1798833715.5504057,
+      "net": 0.11011516877460448,
       "symbol": "ULTIMA"
     },
     "ASSET|CREDI": {
@@ -251,8 +211,8 @@
       "symbol": "EVAA"
     },
     "ASSET|DAG": {
-      "ts": 1798826235.237123,
-      "net": 0.7853476482617605,
+      "ts": 1798833715.5504057,
+      "net": 0.32605561396938665,
       "symbol": "DAG"
     },
     "ASSET|AAPLON": {
@@ -311,8 +271,8 @@
       "symbol": "BLZ"
     },
     "ASSET|TEL": {
-      "ts": 1798826235.237123,
-      "net": 0.1576796805678793,
+      "ts": 1798833715.5504057,
+      "net": 0.2177174887892388,
       "symbol": "TEL"
     },
     "ASSET|AKT": {
@@ -401,8 +361,8 @@
       "symbol": "PTB"
     },
     "ASSET|RVV": {
-      "ts": 1798822229.1008778,
-      "net": 0.9887,
+      "ts": 1798833715.5504057,
+      "net": 0.3829,
       "symbol": "RVV"
     },
     "ASSET|NEA": {
@@ -516,8 +476,8 @@
       "symbol": "METIS"
     },
     "ASSET|GHX": {
-      "ts": 1798770680.2354527,
-      "net": 0.1618,
+      "ts": 1798833715.5504057,
+      "net": 0.1506,
       "symbol": "GHX"
     },
     "ASSET|AEON": {
@@ -736,8 +696,8 @@
       "symbol": "MNT"
     },
     "ASSET|PYR": {
-      "ts": 1798831037.8915489,
-      "net": 3.3426,
+      "ts": 1798833715.5504057,
+      "net": 4.3535,
       "symbol": "PYR"
     },
     "ASSET|MCADE": {
@@ -816,8 +776,8 @@
       "symbol": "STRAX"
     },
     "ASSET|SCR": {
-      "ts": 1798806733.9092867,
-      "net": 0.052049689440995195,
+      "ts": 1798833715.5504057,
+      "net": 0.06264196675900369,
       "symbol": "SCR"
     },
     "ASSET|SWFTC": {
@@ -951,8 +911,8 @@
       "symbol": "DN"
     },
     "ASSET|PIEVERSE": {
-      "ts": 1798626818.9342232,
-      "net": 0.057480561734190694,
+      "ts": 1798833715.5504057,
+      "net": 0.062035374029803414,
       "symbol": "PIEVERSE"
     },
     "ASSET|GWEI": {
