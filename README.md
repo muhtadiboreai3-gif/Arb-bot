@@ -104,10 +104,12 @@ The repository retains the experimental read-only MEV observer code and its test
 الموصل الموجود سابقاً يستعمل `ARBITRAGESCANNER_API_KEY` ويستورد فرص spot-spot كرموز مراقبة فقط. لا يُسمح لبيانات المزود بتجاوز فحوص الماسح الداخلية أو فلتر Gate.
 
 ### المصادر الأخرى من القائمة
-- **P2P.Army:** واجهة API العامة التي أمكن التحقق منها تخص بيانات P2P/أسعار الصرف، ولم يتأكد أنها توفر إشارات DEX–CEX. لذلك لم نربط endpoint غير مناسب.
-- **SpreadScan:** يعرض مقارنة الأسعار والسيولة والرسوم وحالة التحويل، لكن لم نعثر على توثيق API عام موثوق. يلزم API أو webhook رسمي من المزود قبل ربطه.
-- **BJF Crypto Arbitrage Scanner المجاني:** تطبيق Windows مستقل؛ لم يُعلن عن API للنسخة المجانية. يستخدم للمقارنة اليدوية فقط، ولا يجري البوت كشطاً لواجهة التطبيق أو هندسة عكسية له.
-- **CexDexSpreadScanner Telegram:** إشارات القناة تُعامل كمصدر بشري غير موثوق فقط. لا يجري تسجيل دخول userbot أو قراءة جلسات خاصة؛ يلزم Bot API مع صلاحية قانونية/إدارية للقناة أو webhook رسمي. وتُرفض إشارات Gate حتى عند إدخالها مستقبلاً.
+- **P2P.Army:** تم ربط API الموثق في مراقب منفصل كل 10 دقائق. يجمع فروق أسعار P2P بين منصات مختلفة للعملة المحلية المحددة، ويعرض السعة الإعلانية المشتركة كمعلومة فقط. لا يدخل في فرص Spot CEX/DEX ولا يحسب ربحاً قابلاً للتنفيذ.
+- **CryptoSpread / SpreadScan:** لم يظهر API عام موثق أو صلاحية ربط بيانات حساب؛ لذلك لم نكشط واجهات الدخول أو ننسخ قواعد بيانات خاصة. طُبقت المبادئ القابلة للتحقق داخل المحرك: VWAP حسب حجم الصفقة، فحص عمق دفتر الأوامر، الرسوم والتكاليف، وسجل الفرص. لا توجد حالياً احتمالية تقارب إحصائية 14 يوماً ولا تنبيه خروج آلي.
+- **DexCexRadar:** لا يوجد feed/API عام موثق في الصفحة العامة. مبادئ CEX↔CEX وCEX↔DEX، عمق الدفتر، مقارنة عروض المجمعات والتحقق من المسار موجودة في محركنا المستقل؛ لا نسحب إشاراته الخاصة ولا ندعي اتصالاً بخوادمه.
+- **VoltArb:** لا يوجد API عام موثق لبيانات Scanner/Tracker. نستخدم المبادئ المناسبة لوضع Spot فقط: دفاتر الأوامر، VWAP، التكاليف، حالة الشبكة وسجل PAPER. لم نفعّل Spot-Futures أو Futures-Futures أو التمويل/الرافعة لأنها خارج نطاق Spot فقط.
+- **BJF Crypto Arbitrage Scanner المجاني:** تطبيق Windows مستقل؛ لا يوجد API معلن للنسخة المجانية. لا يجري كشط واجهة التطبيق أو هندسة عكسية له.
+- **CexDexSpreadScanner Telegram:** لا تُقرأ قنوات خاصة عبر userbot أو جلسات شخصية؛ يلزم Bot API مصرح به أو webhook رسمي قبل الربط.
 
 لا توجد مفاتيح Genesis أو ArbitrageScanner داخل المستودع. من دون مفاتيح API صالحة سيستمر البوت بمصادره الحالية دون توقف، ولن تظهر نتائج هذين المزودين. هذه الموصلات لا تنفذ أوامر تداول أو تحويلات.
 
@@ -226,3 +228,25 @@ The specialist review is integrated into the Telegram alert formatter in `arb_ru
 - A deterministic risk evidence summary combines the existing GoPlus, Honeypot.is and TokenSniffer parser results. Missing providers, incomplete simulations, and unreported owner controls remain unknown; the summary is evidence coverage, not a safety certification.
 - Automatic changes to profit thresholds or risk weights are intentionally disabled. Historical samples must be sufficiently numerous and validated out-of-sample before changing production acceptance rules.
 - WebSocket depth is now consumed by the executable-size VWAP path when a fresh, sufficiently deep snapshot exists: Binance partial depth-20, OKX books5, and Bybit orderbook.50. Missing, stale, crossed, or insufficient-depth snapshots fall back to REST/CCXT; the scanner never treats a partial book as a full fill. A dynamic watchlist ranks USDT spot markets by observed CEX volume and caps subscriptions (default 40). Coverage is limited to that watchlist and provider stream limits, not every listed market.
+
+
+## P2P.Army observer (separate from Spot CEX/DEX)
+
+- Optional read-only P2P cross-market observer using the documented P2P.Army API `POST /get_p2p_order_book`.
+- Uses only derived spread summaries; it does not store or redistribute raw row-level ads. Credit/source link is included in Telegram alerts, consistent with the provider's published terms.
+- Compares the cheapest SELL ad (buy asset) with the highest BUY ad (sell asset) across different P2P markets. It reports a gross spread only; it does not call this a confirmed Spot CEX/DEX arbitrage opportunity.
+- Configure GitHub Actions Secret `P2P_ARMY_API_KEY`. Optional repository Variables: `P2P_ARMY_FIATS` (default `EGP`), `P2P_ARMY_ASSETS` (default `USDT`), `P2P_ARMY_MARKETS` (default `binance,bybit,okx,bitget,bingx,kucoin,mexc`), and `P2P_ARMY_MIN_GROSS_SPREAD_PCT` (default `0.5`).
+- Workflow `p2p-army-observer` runs every 10 minutes and can also be started manually. It has its own alert cooldown and never places orders, signs, transfers, or accesses wallets.
+- P2P prices are not directly comparable with Spot order books: payment methods, advertiser limits, completion rate, account eligibility, fees, settlement delays and counterparty risk remain unverified. Treat every alert as a lead for manual review.
+- API docs: https://p2p.army/en/p2p-api/docs. P2P.Army requires an API key in the `X-APIKEY` header for data methods. Raw/row-level data may not be redistributed or resold; only derived aggregate indicators are used here.
+
+
+## مبادئ المقارنة من CryptoSpread وDexCexRadar وVoltArb (Spot فقط)
+
+- **السعر القابل للتنفيذ لا أفضل سعر معلن:** يحسب الماسح متوسط التنفيذ المرجح بالحجم (VWAP) عبر مستويات دفتر الأوامر، ويقارن الكمية نفسها على جهة البيع، بدلاً من الاعتماد على ticker spread وحده.
+- **CEX–CEX:** يُشترط عمق شراء كافٍ، ثم يُختبر بيع نفس كمية الأصل ويُخصم رسوم المنصتين والتكلفة المقدرة، مع التحقق من مسار الشبكة.
+- **CEX–DEX:** تُراجع مجمعات DEX المكتشفة، وهوية العقد، مرجع السعر، الانزلاق، الرسوم، أمان الرمز، وتأكيد عرض المسار قبل إرسال التنبيه.
+- **سجل الفرص وPAPER:** تُسجل الفرص المؤكدة ولقطات المحاكاة في SQLite ويمكن مراجعتها عبر أوامر Telegram `/history` و`/paper`. السجل ليس تاريخاً كاملاً لكل تحديثات السبريد ولا ينتج احتمالات تقارب إحصائية حتى الآن.
+- **لا نقل لقواعد بيانات خاصة:** أسماء المنتجات ومزايا صفحاتها ليست ترخيصاً لنسخ قواعد بيانات المشتركين أو كشط واجهات تتطلب تسجيل دخول. تُستخدم الوثائق والبيانات العامة المصرح بها فقط، وأي مصدر API جديد يحتاج مفتاحاً رسمياً وشروط استخدام واضحة.
+
+P2P.Army API docs: https://p2p.army/en/p2p-api/docs. P2P observer is separate and has its own cooldown state; it never changes the core Spot scanner's candidate filters.
