@@ -49,8 +49,9 @@ class CexCexPaperTests(unittest.TestCase):
         ma = {"X/USDT": {"spot": True, "active": True, "taker": 0.001}}
         mb = {"X/USDT": {"spot": True, "active": True, "taker": 0.002}}
         ex = {"a": exchange("a", ma), "b": exchange("b", mb)}
-        ex["a"].fetch_order_book = Mock(return_value={"asks": [[10, 20]], "bids": [[9.9, 20]]})
-        ex["b"].fetch_order_book = Mock(return_value={"asks": [[10.6, 20]], "bids": [[10.5, 20]]})
+        stamp = int(__import__("time").time() * 1000)
+        ex["a"].fetch_order_book = Mock(return_value={"timestamp": stamp, "asks": [[10, 20]], "bids": [[9.9, 20]]})
+        ex["b"].fetch_order_book = Mock(return_value={"timestamp": stamp, "asks": [[10.6, 20]], "bids": [[10.5, 20]]})
         prices = {"a": {"X/USDT": {"bid": 9.9, "ask": 10}},
                   "b": {"X/USDT": {"bid": 10.5, "ask": 10.6}}}
         rows = scan.confirm_cex_cex(ex, prices)
@@ -70,6 +71,7 @@ class CexCexPaperTests(unittest.TestCase):
         message, pending = scan.format_cex_sections(rows, [], {}, 1000)
         self.assertEqual(len(pending), 1)
         self.assertIn("شراء c", message)
+        self.assertIn("حداثة الدفتر: شراء=unknown، بيع=unknown", message)
         self.assertNotIn("شراء a", message)
 
     def test_global_best_net_usd_route_wins_across_dex_and_cex(self):

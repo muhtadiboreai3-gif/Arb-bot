@@ -189,21 +189,36 @@ def normalize_asset_symbol(value):
     return re.sub(r"[^A-Z0-9._-]", "", base)
 
 
-def asset_alert_key(symbol):
-    """One cooldown identity per reported asset, shared by all Spot route types."""
+def asset_alert_key(symbol, chain=None, contract=None):
+    """Stable asset identity: chain+contract for CEX-DEX; ticker fallback for CEX-only."""
     base = normalize_asset_symbol(symbol)
-    return f"ASSET|{base}" if base else ""
+    if not base:
+        return ""
+    network = str(chain or "").strip().lower()
+    address = str(contract or "").strip().lower()
+    if network and ADDRESS_RE.fullmatch(address):
+        return f"TOKEN|{network}|{address}"
+    return f"ASSET|{base}"
+
+
+def route_asset_identity(row):
+    """Return the strongest identity available for a confirmed CEX-DEX row."""
+    try:
+        symbol, chain, contract = row[3], row[2], row[6]
+    except (IndexError, TypeError):
+        return asset_alert_key("")
+    return asset_alert_key(symbol, chain, contract)
 
 
 def select_best_routes_per_asset(dex_rows, cex_rows):
-    """Choose exactly one highest-net-USD confirmed Spot route per normalized symbol."""
+    """Keep the best CEX-DEX route per chain+contract and CEX-CEX route per ticker."""
     best_dex = {}
     best_cex = {}
     suppressed = dust = 0
 
     for row in dex_rows:
         try:
-            asset = normalize_asset_symbol(row[3])
+            asset = route_asset_identity(row)
             net_usd = float(row[5])
         except (IndexError, TypeError, ValueError, OverflowError):
             suppressed += 1
@@ -242,25 +257,18 @@ def select_best_routes_per_asset(dex_rows, cex_rows):
 
     dex_winners = []
     cex_winners = []
-    for asset in sorted(set(best_dex) | set(best_cex)):
-        dex_row = best_dex.get(asset)
-        cex_row = best_cex.get(asset)
-        if dex_row is not None and cex_row is not None:
-            if float(dex_row[5]) >= float(cex_row.get("net_usd", 0)):
-                dex_winners.append(dex_row)
-                suppressed += 1
-            else:
-                cex_winners.append(cex_row)
-                suppressed += 1
-        elif dex_row is not None:
-            dex_winners.append(dex_row)
-        else:
-            cex_winners.append(cex_row)
+    # DEX assets use chain+contract; CEX-only assets use normalized ticker.
+    # Different contracts sharing a ticker must never be collapsed together.
+    dex_winners = list(best_dex.values())
+    cex_winners = list(best_cex.values())
     return dex_winners, cex_winners, suppressed, dust
 
 
-def should_notify(key,net_usd,sent,now_ts):
+def should_notify(key,net_usd,sent,now_ts,legacy_key=None):
     prev=sent.get(key)
+    # Old ticker-only state is consulted only as a temporary migration fallback.
+    if not isinstance(prev,dict) and legacy_key:
+        prev=sent.get(legacy_key)
     if not isinstance(prev,dict): return True
     try: elapsed=now_ts-float(prev.get("ts",0)); prev_net=float(prev.get("net",0))
     except (TypeError,ValueError): return True
@@ -365,6 +373,60 @@ def cex_cex_candidates(exchanges, prices):
     return candidates[:CEX_CEX_MAX_PAIRS]
 
 
+
+def _inspect_book_snapshot(book, max_age_ms=12000, now_ms=None):
+    """Validate order-book integrity and reject stale timestamped snapshots.
+
+    A missing timestamp is not proof of freshness. It is rejected from the
+    confirmed CEX-CEX path by default; operators may explicitly opt into
+    timestamp-less books for monitoring with ORDERBOOK_ALLOW_UNKNOWN_TIMESTAMP=1.
+    """
+    if not isinstance(book, dict):
+        return {"ok": False, "reason": "book_missing", "freshness": "unknown"}
+    bids, asks = book.get("bids"), book.get("asks")
+    if not isinstance(bids, list) or not isinstance(asks, list) or not bids or not asks:
+        return {"ok": False, "reason": "book_side_missing", "freshness": "unknown"}
+    try:
+        best_bid = float(bids[0][0])
+        best_ask = float(asks[0][0])
+        if not (best_bid > 0 and best_ask > 0):
+            raise ValueError("non-positive top price")
+        if best_bid > best_ask:
+            return {"ok": False, "reason": "crossed_book", "freshness": "unknown"}
+        for side in (bids, asks):
+            for level in side:
+                if not isinstance(level, (list, tuple)) or len(level) < 2:
+                    return {"ok": False, "reason": "malformed_level", "freshness": "unknown"}
+                if float(level[0]) <= 0 or float(level[1]) <= 0:
+                    return {"ok": False, "reason": "invalid_level", "freshness": "unknown"}
+    except (TypeError, ValueError, IndexError, OverflowError):
+        return {"ok": False, "reason": "invalid_top_of_book", "freshness": "unknown"}
+    stamp = book.get("timestamp")
+    if stamp is None:
+        allow_unknown = os.getenv("ORDERBOOK_ALLOW_UNKNOWN_TIMESTAMP", "0").strip() == "1"
+        return {
+            "ok": allow_unknown,
+            "reason": "" if allow_unknown else "orderbook_timestamp_missing",
+            "freshness": "unknown", "age_ms": None,
+        }
+    try:
+        stamp = float(stamp)
+        if stamp <= 0:
+            raise ValueError("invalid timestamp")
+        # CCXT timestamps are milliseconds; tolerate seconds from custom adapters.
+        if stamp < 100000000000:
+            stamp *= 1000
+        current = float(now_ms if now_ms is not None else time.time() * 1000)
+        age = current - stamp
+        if age < -5000:
+            return {"ok": False, "reason": "future_orderbook_timestamp", "freshness": "unknown"}
+        age = max(0.0, age)
+    except (TypeError, ValueError, OverflowError):
+        return {"ok": False, "reason": "invalid_timestamp", "freshness": "unknown"}
+    if age > max(1, int(max_age_ms)):
+        return {"ok": False, "reason": "stale_orderbook", "freshness": "stale", "age_ms": age}
+    return {"ok": True, "reason": "", "freshness": "fresh", "age_ms": age}
+
 def confirm_cex_cex(exchanges, prices):
     """Confirm both books independently at each configured PAPER size."""
     confirmed, books = [], {}
@@ -378,6 +440,13 @@ def confirm_cex_cex(exchanges, prices):
                 key = (name, symbol)
                 if key not in books:
                     books[key] = exchanges[name].fetch_order_book(symbol, limit=20)
+            max_age_ms = int(os.getenv("ORDERBOOK_MAX_AGE_MS", "12000"))
+            buy_quality = _inspect_book_snapshot(books[(buy_name, symbol)], max_age_ms=max_age_ms)
+            sell_quality = _inspect_book_snapshot(books[(sell_name, symbol)], max_age_ms=max_age_ms)
+            if not buy_quality["ok"] or not sell_quality["ok"]:
+                reason = buy_quality.get("reason") if not buy_quality["ok"] else sell_quality.get("reason")
+                print(f"CEX-CEX orderbook rejected {symbol} {buy_name}->{sell_name}: {reason}")
+                continue
             buy_fee = _market_taker_fee(exchanges[buy_name], symbol)
             sell_fee = _market_taker_fee(exchanges[sell_name], symbol)
             for size in sizes:
@@ -394,6 +463,10 @@ def confirm_cex_cex(exchanges, prices):
                     confirmed.append({
                         **candidate, "net_usd": net_usd, "net_pct": net_pct,
                         "spent_usd": spent, "proceeds_usd": proceeds, "size_usd": size,
+                        "buy_orderbook_freshness": buy_quality["freshness"],
+                        "sell_orderbook_freshness": sell_quality["freshness"],
+                        "buy_orderbook_age_ms": buy_quality.get("age_ms"),
+                        "sell_orderbook_age_ms": sell_quality.get("age_ms"),
                         "suspicious": (net_pct > MAX_PLAUSIBLE_CEX_NET_PCT or net_usd > MAX_PLAUSIBLE_NET_USD),
                     })
         except Exception as exc:
@@ -464,6 +537,7 @@ def format_cex_sections(confirmed, funding, sent, now_ts):
             lines.append(
                 f"{row['symbol'].split('/')[0]} | شراء {row['buy_ex']} ← بيع {row['sell_ex']} | "
                 f"صافي {row['net_pct']:+.3f}% (" + "$" + f"{row['net_usd']:+.4f}" + ") | حجم أدنى معروف: " + volume
+                + f" | حداثة الدفتر: شراء={row.get('buy_orderbook_freshness', 'unknown')}، بيع={row.get('sell_orderbook_freshness', 'unknown')}"
             )
     else:
         lines.append("لا توجد فرص CEX↔CEX جديدة اجتازت فحص عمق دفتر الأوامر والرسوم في هذه الدورة.")
@@ -574,11 +648,11 @@ def main():
     for row in sorted(dex_winners,key=lambda item:-float(item[5])):
         asset=str(row[3]).strip().upper()
         net_usd=float(row[5])
-        alert_key=asset_alert_key(asset)
-        if not should_notify(alert_key,net_usd,sent,now_ts):
+        alert_key=route_asset_identity(row)
+        if not should_notify(alert_key,net_usd,sent,now_ts,legacy_key=asset_alert_key(asset)):
             suppressed += 1
             continue
-        pending[alert_key]={"ts":now_ts,"net":net_usd,"symbol":asset}
+        pending[alert_key]={"ts":now_ts,"net":net_usd,"symbol":asset,"chain":str(row[2]).lower(),"contract":str(row[6]).lower()}
         (suspicious if net_usd>MAX_PLAUSIBLE_NET_USD else fresh).append(row)
 
     message = _make_report(tokens, found, checked, failed, rows, issues, fresh, suspicious, suppressed, dust)

@@ -1,0 +1,29 @@
+name: paper-quality-tests
+
+on:
+  push:
+    branches:
+      - advanced-paper-quality-engine
+  pull_request:
+    branches:
+      - paper-spot-10usd-net1-review
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  offline-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: python -m pip install --disable-pip-version-check -r requirements.txt
+      - name: Compile scanner modules
+        run: python -m compileall -q scan.py agent.py trade_config.py
+      - name: Run offline unit tests only
+        run: python -m unittest discover -s tests -v

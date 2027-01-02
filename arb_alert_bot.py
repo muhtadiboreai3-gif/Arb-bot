@@ -29,6 +29,8 @@ from sqlite_ledger import record_scan, record_opportunity, record_paper_trade, p
 from paper_observer import observe_scan, pending_symbols
 from announcement_monitor import fetch_official_announcements
 from openocean_quotes import parse_openocean_quote, supported_openocean_chain
+from evm_quote_providers import chain_id_for, parse_1inch_quote, parse_zeroex_price
+from velora_quotes import chain_id_for as velora_chain_id, parse_velora_price
 import market_ws
 try:
     import ccxt
@@ -198,6 +200,9 @@ KYBER_BASE = env("KYBER_API_BASE", "https://aggregator-api.kyberswap.com").rstri
 JUPITER_BASE = env("JUPITER_API_BASE", "https://api.jup.ag/swap/v2").rstrip("/")
 JUPITER_KEY = env("JUPITER_API_KEY", "")
 OPENOCEAN_ENABLED = env("OPENOCEAN_ENABLED", "0") == "1"
+ONEINCH_API_KEY = env("ONEINCH_API_KEY", "")
+ZEROX_API_KEY = env("ZEROX_API_KEY", "")
+VELORA_ENABLED = env("VELORA_ENABLED", "0") == "1"
 BIRDEYE_KEY = env("BIRDEYE_API_KEY", "").strip()
 ARBITRAGESCANNER_KEY = env("ARBITRAGESCANNER_API_KEY", "").strip()
 ARBITRAGESCANNER_BASE = "https://b2b.api.arbitragescanner.io/api/screener-v3/v1"
@@ -241,6 +246,8 @@ class Limiter:
         if delay: time.sleep(delay)
 
 LIMITER_DEX, LIMITER_CG, LIMITER_KYBER, LIMITER_JUPITER = Limiter(4.5), Limiter(.4), Limiter(2.5), Limiter(.45)
+LIMITER_1INCH, LIMITER_ZEROX = Limiter(1.0), Limiter(1.0)
+LIMITER_VELORA = Limiter(1.0)
 LIMITER_DEX_DISCOVERY = Limiter(.8)
 LIMITER_GECKOTERMINAL = Limiter(6.1)
 LIMITER_BIRDEYE = Limiter(1.05)
@@ -2220,8 +2227,62 @@ def openocean_quote(chain: str, token_in: str, token_out: str, amount: int) -> t
     return parse_openocean_quote(data, amount)
 
 
+def oneinch_quote(chain: str, token_in: str, token_out: str, amount: int) -> tuple[int, float]:
+    """Use 1inch's unsigned /quote endpoint only; never call /swap."""
+    if not ONEINCH_API_KEY or amount <= 0:
+        raise ValueError("1inch API key is missing or amount is invalid")
+    chain_id = chain_id_for(chain)
+    LIMITER_1INCH.wait()
+    data = http_json(
+        "GET", f"https://api.1inch.com/swap/v6.1/{chain_id}/quote",
+        params={"src": token_in, "dst": token_out, "amount": str(amount), "includeGas": "true"},
+        headers={"Authorization": f"Bearer {ONEINCH_API_KEY}", "Accept": "application/json"},
+        timeout=25,
+    )
+    return parse_1inch_quote(data, token_in, token_out, amount)
+
+
+def zeroex_price(chain: str, token_in: str, token_out: str, amount: int) -> tuple[int, float]:
+    """Use 0x indicative /price only; never request /quote or transaction data."""
+    if not ZEROX_API_KEY or amount <= 0:
+        raise ValueError("0x API key is missing or amount is invalid")
+    chain_id = chain_id_for(chain)
+    LIMITER_ZEROX.wait()
+    data = http_json(
+        "GET", "https://api.0x.org/swap/allowance-holder/price",
+        params={
+            "chainId": str(chain_id), "sellToken": token_in,
+            "buyToken": token_out, "sellAmount": str(amount),
+        },
+        headers={"0x-api-key": ZEROX_API_KEY, "0x-version": "v2", "Accept": "application/json"},
+        timeout=25,
+    )
+    return parse_zeroex_price(data, token_in, token_out, amount)
+
+
+def velora_quote(chain: str, token_in: str, token_out: str, amount: int) -> tuple[int, float]:
+    """Velora /prices market endpoint only; never call transaction/build endpoints."""
+    if not VELORA_ENABLED or amount <= 0:
+        raise ValueError("Velora quote is disabled or amount is invalid")
+    network = velora_chain_id(chain)
+    src_decimals = token_decimals(chain, token_in)
+    dst_decimals = token_decimals(chain, token_out)
+    LIMITER_VELORA.wait()
+    data = http_json(
+        "GET", "https://api.velora.xyz/prices",
+        params={
+            "srcToken": token_in, "destToken": token_out, "amount": str(amount),
+            "srcDecimals": str(src_decimals), "destDecimals": str(dst_decimals),
+            "side": "SELL", "network": str(network),
+        },
+        headers={"Accept": "application/json", "User-Agent": "arb-alert/5.0"},
+        timeout=25,
+    )
+    return parse_velora_price(data, amount, token_in, token_out)
+
+
 def evm_quote(chain: str, token_in: str, token_out: str, amount: int) -> tuple[int, float]:
-    """Compare quote-only providers and return the highest validated output."""
+    """Compare validated read-only quotes; each provider is optional and isolated."""
     quotes = []
     try:
         quotes.append(kyber_quote(chain, token_in, token_out, amount))
@@ -2232,6 +2293,21 @@ def evm_quote(chain: str, token_in: str, token_out: str, amount: int) -> tuple[i
             quotes.append(openocean_quote(chain, token_in, token_out, amount))
         except Exception as exc:
             print(f"OpenOcean quote unavailable ({type(exc).__name__})", file=sys.stderr)
+    if ONEINCH_API_KEY:
+        try:
+            quotes.append(oneinch_quote(chain, token_in, token_out, amount))
+        except Exception as exc:
+            print(f"1inch quote unavailable ({type(exc).__name__})", file=sys.stderr)
+    if ZEROX_API_KEY:
+        try:
+            quotes.append(zeroex_price(chain, token_in, token_out, amount))
+        except Exception as exc:
+            print(f"0x price unavailable ({type(exc).__name__})", file=sys.stderr)
+    if VELORA_ENABLED:
+        try:
+            quotes.append(velora_quote(chain, token_in, token_out, amount))
+        except Exception as exc:
+            print(f"Velora quote unavailable ({type(exc).__name__})", file=sys.stderr)
     if not quotes:
         raise ValueError("no validated EVM DEX quote provider available")
     return max(quotes, key=lambda item: item[0])
@@ -2332,12 +2408,26 @@ def format_alert(row: tuple) -> str:
     if len(row) > 9 and isinstance(row[9], dict):
         pool = row[9]
         liquidity, volume_24h, transactions = num(pool.get("liq")), num(pool.get("vol")), num(pool.get("txn"))
+        address = str(pool.get("addr") or "غير متاح")
         level = "ضعيفة جداً" if liquidity < 1000 else "ضعيفة" if liquidity < 10000 else "محدودة" if liquidity < 50000 else "أفضل"
         message += (
+            f"\n🧾 الشبكة: {chain} | العقد: {address}"
             f"\n💧 سيولة مجمع DEX: {liquidity:,.0f}$ ({level})"
             f"\n📊 حجم تداول 24 ساعة: {volume_24h:,.0f}$ | عدد العمليات: {transactions:,.0f}"
-            "\n⚠️ السيولة المنخفضة قد تسبب انزلاقاً سعرياً وصعوبة في تنفيذ الكمية."
+            "\n⚠️ السيولة المنشورة ليست ضماناً لعمق الصفقة؛ قد تسبب السيولة المنخفضة انزلاقاً سعرياً وصعوبة في تنفيذ الكمية. تم استخدام عرض مسار وعمق دفتر الأوامر في التأكيد."
         )
+    if len(row) > 11 and isinstance(row[11], dict):
+        network = row[11]
+        dep = network.get("deposit_open")
+        wd = network.get("withdrawal_open")
+        label = lambda value: "مفعّل" if value is True else "متوقف" if value is False else "غير متحقق"
+        message += (
+            f"\n🌐 الإيداع: {label(dep)} | السحب: {label(wd)}"
+            f"\n💸 رسوم النقل المقدّرة: {num(network.get('fee_usd')):.4f} USDT"
+        )
+    message += (
+        "\n⚠️ PAPER/قراءة فقط: التقدير ليس تعبئة مضمونة ولا يشمل أي تكلفة مجهولة؛ لا توجد أوامر أو تحويلات."
+    )
     return message
 
 
@@ -2409,14 +2499,26 @@ def send_alerts(alerts: list[str]) -> bool:
     return True
 
 
+def network_is_confirmed_for_direction(network: dict, direction: str) -> bool:
+    """Require an explicitly confirmed transfer network and the required exchange action."""
+    if not isinstance(network, dict) or network.get("network_confirmed") is not True:
+        return False
+    required_flag = "deposit_open" if direction == "dex2cex" else "withdrawal_open"
+    return network.get(required_flag) is True
+
+
 def verify_wallet(alerts: list[tuple]) -> list[tuple]:
     confirmed=[]
     rows=sorted(alerts,key=lambda item:-item[0])[:WALLET_MAX]
-    started=time.monotonic(); failed=skipped=below_threshold=0
+    started=time.monotonic(); failed=skipped=below_threshold=network_unconfirmed=0
     for index,row in enumerate(rows,1):
         rough,symbol,ex,chain,direction,bid,ask,exact,dex_price,pool,risky,network,exchange_obj,pair=row
         if not CHAIN_CONFIG.get(chain,{}).get("solana") and not CHAIN_CONFIG.get(chain,{}).get("kyber_chain"):
             skipped+=1
+        elif not network_is_confirmed_for_direction(network, direction):
+            # Unknown funding status is never upgraded to open, even if an operator
+            # enabled informational/unconfirmed network mode for discovery.
+            network_unconfirmed+=1
         else:
             pool["risky"]=risky
             extra=network.get("fee_usd",0) if direction=="cex2dex" else 0
@@ -2430,12 +2532,14 @@ def verify_wallet(alerts: list[tuple]) -> list[tuple]:
                 else: below_threshold+=1
         print("route_confirmation_progress:",json.dumps({
             "completed":index,"planned":len(rows),"confirmed":len(confirmed),
-            "failed":failed,"unsupported_chain":skipped,"below_threshold":below_threshold,
+            "failed":failed,"unsupported_chain":skipped,"network_unconfirmed":network_unconfirmed,
+            "below_threshold":below_threshold,
             "elapsed_seconds":round(time.monotonic()-started,3),
         },sort_keys=True),flush=True)
     print("route_confirmation_summary:",json.dumps({
         "planned":len(rows),"confirmed":len(confirmed),"failed":failed,
-        "unsupported_chain":skipped,"below_threshold":below_threshold,
+        "unsupported_chain":skipped,"network_unconfirmed":network_unconfirmed,
+        "below_threshold":below_threshold,
         "elapsed_seconds":round(time.monotonic()-started,3),
     },sort_keys=True),flush=True)
     return confirmed

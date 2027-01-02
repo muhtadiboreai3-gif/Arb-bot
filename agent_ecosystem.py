@@ -76,12 +76,12 @@ def integration_report(configured_exchanges: list[str] | tuple[str, ...] | None 
         "agent_frameworks": AGENT_FRAMEWORKS,
         "arbitrage_platforms": ARBITRAGE_PLATFORMS,
         "github_projects": GITHUB_AGENT_PROJECTS,
-        "ai_advisory": "existing_optional_openrouter_review",
+        "ai_advisory": {"mode": "openai_compatible_advisory_only", "roles": ["security", "route", "data", "net_profit", "liquidity_depth", "market_activity", "pool_maturity", "route_consistency", "token_identity"], "per_role_environment": ["AI_<ROLE>_API_URL", "AI_<ROLE>_API_KEY", "AI_<ROLE>_MODEL"], "shared_fallback": ["OPENROUTER_API_KEY", "OPENROUTER_MODEL"], "multi_agent_switch": "AI_MULTI_AGENT_ENABLED=1", "can_change_profit_or_eligibility": False, "can_execute_trades": False},
         "note": (
             "OKX, Binance, Kraken and BingX public market data are already accessed through "
             "the scanner's CCXT layer when configured. Native trading kits, third-party "
             "platform accounts and autonomous agent runtimes are catalogued only; they "
-            "are not installed, authenticated or allowed to place orders."
+            "are not installed, authenticated or allowed to place orders. The built-in nine-role AI reviewer can call OpenAI-compatible advisory endpoints only."
         ),
     }
 
