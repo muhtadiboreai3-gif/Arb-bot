@@ -1,8 +1,8 @@
 {
   "sent": {
     "ASSET|ANTFUN": {
-      "ts": 1798868827.1077907,
-      "net": 2.9648,
+      "ts": 1798874912.5538068,
+      "net": 0.9567,
       "symbol": "ANTFUN"
     },
     "ASSET|OBT": {
@@ -41,8 +41,8 @@
       "symbol": "POLS"
     },
     "ASSET|ULTIMA": {
-      "ts": 1798864003.087964,
-      "net": 20.2549,
+      "ts": 1798874912.5538068,
+      "net": 10.6822,
       "symbol": "ULTIMA"
     },
     "ASSET|CREDI": {
@@ -66,8 +66,8 @@
       "symbol": "ORAI"
     },
     "ASSET|NFT": {
-      "ts": 1798858511.225443,
-      "net": 0.283,
+      "ts": 1798874912.5538068,
+      "net": 0.2614,
       "symbol": "NFT"
     },
     "ASSET|TRUST": {
@@ -111,8 +111,8 @@
       "symbol": "4EVER"
     },
     "ASSET|SUKU": {
-      "ts": 1798868827.1077907,
-      "net": 0.2509,
+      "ts": 1798874912.5538068,
+      "net": 0.3353,
       "symbol": "SUKU"
     },
     "ASSET|MLK": {
@@ -281,8 +281,8 @@
       "symbol": "SIREN"
     },
     "ASSET|JELLYJELLY": {
-      "ts": 1798871183.3904698,
-      "net": 0.062029943350419,
+      "ts": 1798874912.5538068,
+      "net": 0.08515234375000169,
       "symbol": "JELLYJELLY"
     },
     "ASSET|PTB": {
@@ -576,8 +576,8 @@
       "symbol": "AMP"
     },
     "ASSET|PAAL": {
-      "ts": 1798560922.9891617,
-      "net": 0.3706,
+      "ts": 1798874912.5538068,
+      "net": 0.2006,
       "symbol": "PAAL"
     },
     "ASSET|SOPH": {
@@ -866,8 +866,8 @@
       "symbol": "ZAMA"
     },
     "ASSET|TAO": {
-      "ts": 1798871183.3904698,
-      "net": 0.2024738805970152,
+      "ts": 1798874912.5538068,
+      "net": 0.2576938726663478,
       "symbol": "TAO"
     },
     "ASSET|ACU": {
@@ -1021,8 +1021,8 @@
       "symbol": "VINE"
     },
     "ASSET|ELON": {
-      "ts": 1798868827.1077907,
-      "net": 0.203,
+      "ts": 1798874912.5538068,
+      "net": 0.3216,
       "symbol": "ELON"
     },
     "ASSET|NVDAX": {
